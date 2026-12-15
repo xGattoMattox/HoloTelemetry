@@ -1,0 +1,1703 @@
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome unit: Holo.Setup
+//** Scopo: Schermata di configurazione (Setup) di HoloTelemetry.
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//** Funzionamento: come in HoloInput lavora su una COPIA della configurazione:
+//** La finestra si apre sempre al centro dello schermo principale, anche se
+//** gli MFD sono su un altro schermo.
+//**   SALVA   -> chiude con mrOk (la finestra principale applica e scrive il .ini)
+//**   CHIUDI  -> chiude con mrCancel senza applicare nulla (le modifiche vanno perse)
+//**   DEFAULT -> riporta aspetto, disposizione ed elenco degli MFD ai valori
+//**              di fabbrica (la configurazione del gioco resta), da confermare
+//**              con Salva.
+//** La finestra e' divisa in pagine (pulsanti in alto):
+//**   GENERALE    skin, skin automatica (colori del costruttore della nave),
+//**               opacita', layout, margine, spaziatura, schermo degli MFD,
+//**               sempre in primo piano, animazioni, saldo aUEC visibile, stile
+//**               dei widget (pannello / MFD);
+//**   WIDGET      elenco degli MFD da creare, nell'ordine di disposizione. Per
+//**               ogni MFD si sceglie se e' SINGOLO (accanto il tipo di widget
+//**               che contiene) o MULTIPLO (sotto, una riga per pagina con il
+//**               suo tipo di widget e i pulsanti SU / GIU' / TOGLI, e una riga
+//**               per aggiungere una pagina); poi la visibilita' ("Sempre
+//**               visibile" o "Visibile se ci sono dati"), larghezza e altezza
+//**               (0 = automatiche) e i pulsanti SU / GIU' / TOGLI dell'MFD. Si
+//**               possono mescolare MFD singoli e multipli. In fondo si sceglie
+//**               il tipo del nuovo MFD (singolo / multiplo e widget) e si
+//**               preme AGGIUNGI;
+//**   TELEMETRIA  porta del server della telemetria, cartella del gioco
+//**               scelta a mano (la configurazione di user.cfg si fa con il
+//**               pulsante "Gioco" della barra comandi) e passphrase della
+//**               telemetria, copiata dalle opzioni del gioco (pulsante
+//**               INCOLLA per prenderla dagli appunti);
+//**   INFO        come in HoloInput: Citizen Dossier dell'autore, informazioni
+//**               sul software, avviso per i fan con il sito ufficiale,
+//**               pagina del progetto, pulsante "Controlla aggiornamenti"
+//**               (chiude il Setup con Salva e chiede alla finestra
+//**               principale il controllo, bUpdateRequested) e casella
+//**               "Controlla all'avvio".
+//** Le righe dell'elenco sono create da codice e ricreate quando l'elenco
+//** cambia (aggiunta, rimozione, spostamento, singolo / multiplo): prima i
+//** valori delle righe vengono riletti in aFMfds, poi le righe vengono
+//** ricostruite. La ricostruzione e' rimandata (ForceQueue) quando il
+//** controllo usato fa parte della riga che viene liberata.
+//** L'interfaccia e' costruita da codice (il .fmx contiene solo la form
+//** vuota); la finestra e' senza barra del titolo di Windows e si sposta
+//** trascinando la fascia in alto.
+//***********************************************************************************************************
+//***********************************************************************************************************
+unit Holo.Setup;
+
+interface
+
+uses
+    System.SysUtils, System.Types, System.UITypes, System.Classes, System.Math,
+    System.Generics.Collections,
+    FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
+    FMX.Edit, FMX.NumberBox, FMX.Layouts, FMX.Controls.Presentation,
+    Holo.Config, Holo.Skins, Holo.UI, Holo.Lang, Holo.About;
+
+type
+    /// Tipo di riga dell'elenco degli MFD: un MFD, una pagina di un MFD multiplo, la riga per
+    /// aggiungere una pagina a un MFD multiplo.
+    TSetupRowKind = (rkMfd, rkPage, rkAddPage);
+
+    /// Controlli di una riga dell'elenco degli MFD (quelli non usati dal tipo di riga restano nil).
+    TMfdRowCtl = record
+        eKind: TSetupRowKind;
+        iMfd: Integer;              // MFD della riga (posizione in aFMfds)
+        iPage: Integer;             // pagina della riga (rkPage)
+        oNumber: TLabel;            // numero dell'MFD / "pagina N"
+        oMode: TComboBox;           // rkMfd: Singolo / Multiplo
+        oType: TComboBox;           // rkMfd singolo, rkPage: tipo di widget; rkAddPage: tipo da aggiungere
+        oPages: TLabel;             // rkMfd multiplo: numero di pagine
+        oVisibility: TComboBox;     // rkMfd
+        oW, oH: TNumberBox;         // rkMfd
+        oUp, oDown, oRemove: THoloButton;   // rkMfd, rkPage
+        oAdd: THoloButton;          // rkAddPage
+        sUnknownId: string;         // Id della classe se non registrata ('' = registrata)
+    end;
+
+    /// Un MFD dell'elenco di lavoro del setup.
+    TSetupMfd = record
+        rEntry: TMfdEntry;
+        bMulti: Boolean;            // MFD multiplo (resta tale anche con una sola pagina)
+    end;
+
+    TfrmSetup = class(TForm)
+    private
+        oFConfig: TAppConfig;
+        rFColors: TSkinColors;
+        oFPage: TFmxObject;                       // contenitore dei controlli creati da oAdd*
+        aFPages: array[0..3] of TLayout;
+        aFPageBtns: array[0..3] of THoloButton;
+        // pagina Info (Holo.About)
+        oFDossier: THoloDossierCard;
+        oFInfoCard: THoloInfoCard;
+        oFCheckUpdates: TCheckBox;                // controlla gli aggiornamenti all'avvio
+        bFUpdateRequested: Boolean;               // chiuso con "Controlla aggiornamenti"
+        oFTexts: TList<TPresentedTextControl>;
+        oFButtons: TList<THoloButton>;
+        oFFrames: TList<THoloFrame>;
+        bFLoading: Boolean;
+        // pagina Generale
+        oFSkin, oFLayout, oFWidgetStyle, oFLang: TComboBox;
+        aFLangs: TArray<TLangInfo>;               // lingue elencate in oFLang (stesso ordine)
+        oFAutoSkin, oFOnTop, oFStartLocked, oFAnimations, oFShowBalance: TCheckBox;
+        oFOpacity: TTrackBar;
+        oFMargin, oFSpacing: TNumberBox;
+        oFDisplay: TComboBox;
+        // pagina Widget
+        oFRowsBox: TVertScrollBox;                // contenitore delle righe (scorre se sono tante)
+        aFRows: TArray<TMfdRowCtl>;
+        aFMfds: TArray<TSetupMfd>;                // elenco di lavoro degli MFD
+        oFAddMode, oFAddType: TComboBox;
+        oFCount: TLabel;
+        // pagina Telemetria
+        oFPort: TNumberBox;
+        oFGameFolder: TEdit;
+        oFPassphrase: TEdit;
+        procedure BuildUI;
+        procedure LoadValues;
+        procedure ReadValues;
+        procedure ReadRows;
+        procedure RebuildRows;
+        procedure QueueRebuildRows;
+        procedure ApplyColors;
+        procedure ApplyRowColors(const rARow: TMfdRowCtl);
+        procedure FreeRows;
+        function oRowLabel(dAPosX, dAPosY, dAWidth: Single; const sAText: string): TLabel;
+        function oTypeCombo(dAPosX, dAPosY: Single; const sAClassId: string;
+            out sAUnknownId: string): TComboBox;
+        function sRowClassId(const rARow: TMfdRowCtl): string;
+        function oAddLabel(dAPosX, dAPosY, dAWidth: Single; const sAText: string; dASize: Single = 12;
+            bABold: Boolean = False): TLabel;
+        function oAddCheck(dAPosX, dAPosY, dAWidth: Single; const sAText: string): TCheckBox;
+        function oAddCombo(dAPosX, dAPosY, dAWidth: Single): TComboBox;
+        function oAddNumber(dAPosX, dAPosY, dAWidth: Single; iAMin, iAMax: Integer): TNumberBox;
+        function oAddText(dAPosX, dAPosY, dAWidth, dAHeight: Single; const sAText: string): TLabel;
+        function oAddFrame(dAPosX, dAPosY, dAWidth, dAHeight: Single): THoloFrame;
+        function oAddButton(dAPosX, dAPosY, dAWidth: Single; const sAText: string;
+            mAClick: TNotifyEvent): THoloButton;
+        function oNewPage(iAIndex: Integer; const sACaption: string): TLayout;
+        procedure ShowPage(iAIndex: Integer);
+        procedure CenterOnPrimary;
+        procedure PageClick(oSender: TObject);
+        procedure SkinChange(oSender: TObject);
+        procedure LangChange(oSender: TObject);
+        procedure RowModeChange(oSender: TObject);
+        procedure RowUpClick(oSender: TObject);
+        procedure RowDownClick(oSender: TObject);
+        procedure RowRemoveClick(oSender: TObject);
+        procedure RowAddPageClick(oSender: TObject);
+        procedure BtnAddClick(oSender: TObject);
+        procedure BtnBrowseClick(oSender: TObject);
+        procedure BtnPasteClick(oSender: TObject);
+        procedure BtnDossierClick(oSender: TObject);
+        procedure BtnProjectClick(oSender: TObject);
+        procedure BtnUpdateClick(oSender: TObject);
+        procedure BtnOfficialSiteClick(oSender: TObject);
+        procedure BtnDefaultsClick(oSender: TObject);
+        procedure BtnSaveClick(oSender: TObject);
+        procedure BtnCloseClick(oSender: TObject);
+        procedure DragBarMouseDown(oSender: TObject; eButton: TMouseButton; eShift: TShiftState;
+            dAPosX, dAPosY: Single);
+    public
+        /// Crea il setup collegato alla copia della configurazione oAConfig (modificata solo con Salva).
+        constructor CreateSetup(oAOwner: TComponent; oAConfig: TAppConfig);
+        destructor Destroy; override;
+        /// True se il Setup e' stato chiuso con "Controlla aggiornamenti" (pagina Info).
+        property bUpdateRequested: Boolean read bFUpdateRequested;
+    end;
+
+implementation
+
+{$R *.fmx}
+
+uses
+    System.Rtti, FMX.Dialogs, FMX.Platform,
+    Holo.Widget, Holo.Grpc;
+
+const
+    PAGE_BTN_Y = 54;     // riga dei pulsanti delle pagine
+    PAGE_TOP = 100;      // inizio dell'area delle pagine
+    PAGE_BTN_STEP = 168; // passo dei pulsanti delle pagine
+    PAGE_BTN_W = 160;    // larghezza dei pulsanti delle pagine
+    ROW_DY = 36;         // altezza di una riga dell'elenco degli MFD
+    /// colonne dell'elenco degli MFD (pixel dal bordo sinistro del riquadro)
+    COL_NUMBER = 12;
+    COL_MODE = 40;
+    COL_TYPE = 158;
+    COL_VISIBILITY = 396;
+    COL_WIDTH = 604;
+    COL_HEIGHT = 676;
+    COL_UP = 750;
+    COL_DOWN = 800;
+    COL_REMOVE = 850;
+    COL_TYPE_W = 230;    // larghezza della combo del tipo di widget
+    /// testi del setup: font di sistema, piu' leggibile (come HoloInput)
+    SETUP_FONT = 'Segoe UI';
+    SETUP_MIN_SIZE: Single = 11;
+
+var
+    /// Setup aperto in questo momento (nil se nessuno): le ricostruzioni rimandate lo controllano.
+    oGActiveSetup: TfrmSetup = nil;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.CreateSetup
+//** Parametri di ingresso: oAOwner: TComponent; oAConfig: TAppConfig
+//** Parametri di uscita: nuova istanza della classe
+//** Scopo: Creare il setup collegato alla copia della configurazione.
+//** Data Ultima Modifica: 05/12/2026
+//***********************************************************************************************************
+//** Funzionamento: carica il .fmx (form vuota), costruisce i controlli e
+//** popola i campi con i valori della copia.
+//***********************************************************************************************************
+//***********************************************************************************************************
+constructor TfrmSetup.CreateSetup(oAOwner: TComponent; oAConfig: TAppConfig);
+begin
+    inherited Create(oAOwner);
+    oGActiveSetup := Self;
+    oFConfig := oAConfig;
+    oFTexts := TList<TPresentedTextControl>.Create;
+    oFButtons := TList<THoloButton>.Create;
+    oFFrames := TList<THoloFrame>.Create;
+    Caption := sTr('setup.caption', 'HoloTelemetry - Setup');
+    BuildUI;
+    LoadValues;
+    CenterOnPrimary;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.CenterOnPrimary
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Mettere la finestra di Setup al centro dello schermo principale.
+//** Data Ultima Modifica: 05/12/2026
+//***********************************************************************************************************
+//** Funzionamento: gli MFD possono stare su un altro schermo (opzione
+//** Schermo), ma il Setup si apre sempre sul principale, dove c'e' di solito
+//** il mouse; se la finestra e' piu' grande dell'area di lavoro si allinea
+//** in alto a sinistra.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.CenterOnPrimary;
+var
+    rArea: TRectF;
+begin
+    rArea := rPrimaryWorkArea;
+    Position := TFormPosition.Designed;
+    Left := Round(rArea.Left + Max(0, (rArea.Width - Width) / 2));
+    Top := Round(rArea.Top + Max(0, (rArea.Height - Height) / 2));
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.Destroy
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Liberare le liste di testi, pulsanti e cornici.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//** Funzionamento: azzera oGActiveSetup, cosi' una ricostruzione delle righe
+//** ancora in coda non tocca la finestra liberata.
+//***********************************************************************************************************
+//***********************************************************************************************************
+destructor TfrmSetup.Destroy;
+begin
+    if oGActiveSetup = Self then
+        oGActiveSetup := nil;
+    oFTexts.Free;
+    oFButtons.Free;
+    oFFrames.Free;
+    inherited;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.DragBarMouseDown
+//** Parametri di ingresso: oSender: TObject; eButton: TMouseButton; eShift: TShiftState; dAPosX, dAPosY:
+//**                        Single
+//** Parametri di uscita: nessuno
+//** Scopo: Spostare la finestra trascinando la fascia del titolo.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.DragBarMouseDown(oSender: TObject; eButton: TMouseButton; eShift: TShiftState;
+    dAPosX, dAPosY: Single);
+begin
+    if eButton = TMouseButton.mbLeft then
+        StartWindowDrag;
+end;
+
+//** Costruttori di controlli *******************************************************************************
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oAddLabel
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth: Single; sAText: string; dASize: Single; bABold: Boolean
+//** Parametri di uscita: Result: TLabel
+//** Scopo: Creare un'etichetta con font e colore dell'app (non quelli dello stile).
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//** Funzionamento: i titoli (grassetto da 12 in su) usano il font olografico
+//** HOLO_FONT; gli altri testi SETUP_FONT, non sotto SETUP_MIN_SIZE.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oAddLabel(dAPosX, dAPosY, dAWidth: Single; const sAText: string; dASize: Single;
+    bABold: Boolean): TLabel;
+begin
+    Result := TLabel.Create(Self);
+    Result.Parent := oFPage;
+    Result.SetBounds(dAPosX, dAPosY, dAWidth, 22);
+    Result.StyledSettings := Result.StyledSettings - [TStyledSetting.Family,
+        TStyledSetting.Size, TStyledSetting.Style, TStyledSetting.FontColor];
+    if bABold and (dASize >= 12) then
+    begin
+        Result.TextSettings.Font.Family := HOLO_FONT;
+        Result.TextSettings.Font.Size := dASize;
+    end
+    else
+    begin
+        Result.TextSettings.Font.Family := SETUP_FONT;
+        Result.TextSettings.Font.Size := Max(dASize, SETUP_MIN_SIZE);
+    end;
+    if bABold then
+        Result.TextSettings.Font.Style := [TFontStyle.fsBold];
+    Result.Text := sAText;
+    oFTexts.Add(Result);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oAddCheck
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth: Single; sAText: string
+//** Parametri di uscita: Result: TCheckBox
+//** Scopo: Creare una casella di spunta con testo nel colore dell'app.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oAddCheck(dAPosX, dAPosY, dAWidth: Single; const sAText: string): TCheckBox;
+begin
+    Result := TCheckBox.Create(Self);
+    Result.Parent := oFPage;
+    Result.SetBounds(dAPosX, dAPosY, dAWidth, 22);
+    Result.StyledSettings := Result.StyledSettings - [TStyledSetting.Family,
+        TStyledSetting.Size, TStyledSetting.FontColor];
+    Result.TextSettings.Font.Family := SETUP_FONT;
+    Result.TextSettings.Font.Size := 12;
+    Result.Text := sAText;
+    oFTexts.Add(Result);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oAddCombo
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth: Single
+//** Parametri di uscita: Result: TComboBox
+//** Scopo: Creare una combo box.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oAddCombo(dAPosX, dAPosY, dAWidth: Single): TComboBox;
+begin
+    Result := TComboBox.Create(Self);
+    Result.Parent := oFPage;
+    Result.SetBounds(dAPosX, dAPosY, dAWidth, 24);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oAddNumber
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth: Single; iAMin, iAMax: Integer
+//** Parametri di uscita: Result: TNumberBox
+//** Scopo: Creare un campo numerico intero con limiti.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oAddNumber(dAPosX, dAPosY, dAWidth: Single; iAMin, iAMax: Integer): TNumberBox;
+begin
+    Result := TNumberBox.Create(Self);
+    Result.Parent := oFPage;
+    Result.SetBounds(dAPosX, dAPosY, dAWidth, 24);
+    Result.DecimalDigits := 0;
+    Result.Min := iAMin;
+    Result.Max := iAMax;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oAddText
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth, dAHeight: Single; sAText: string
+//** Parametri di uscita: Result: TLabel
+//** Scopo: Creare un testo su piu' righe, allineato in alto e a capo automatico.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oAddText(dAPosX, dAPosY, dAWidth, dAHeight: Single; const sAText: string): TLabel;
+begin
+    Result := oAddLabel(dAPosX, dAPosY, dAWidth, sAText, 10);
+    Result.StyledSettings := Result.StyledSettings - [TStyledSetting.Other];
+    Result.TextSettings.VertAlign := TTextAlign.Leading;
+    Result.TextSettings.HorzAlign := TTextAlign.Leading;
+    Result.TextSettings.WordWrap := True;
+    Result.Height := dAHeight;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oAddFrame
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth, dAHeight: Single
+//** Parametri di uscita: Result: THoloFrame
+//** Scopo: Creare una cornice nei colori della skin attorno a un gruppo di controlli.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oAddFrame(dAPosX, dAPosY, dAWidth, dAHeight: Single): THoloFrame;
+begin
+    Result := THoloFrame.Create(Self);
+    Result.Parent := oFPage;
+    Result.SetBounds(dAPosX, dAPosY, dAWidth, dAHeight);
+    oFFrames.Add(Result);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oAddButton
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth: Single; sAText: string; mAClick: TNotifyEvent
+//** Parametri di uscita: Result: THoloButton
+//** Scopo: Creare un pulsante con lo stesso stile della barra dell'overlay.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oAddButton(dAPosX, dAPosY, dAWidth: Single; const sAText: string;
+    mAClick: TNotifyEvent): THoloButton;
+begin
+    Result := THoloButton.Create(Self);
+    Result.Parent := oFPage;
+    Result.SetBounds(dAPosX, dAPosY, dAWidth, 34);
+    Result.sText := sAText;
+    Result.OnClick := mAClick;
+    oFButtons.Add(Result);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oNewPage
+//** Parametri di ingresso: iAIndex: Integer; sACaption: string
+//** Parametri di uscita: Result: TLayout
+//** Scopo: Creare una pagina (parte centrale della finestra) e il pulsante che la seleziona.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oNewPage(iAIndex: Integer; const sACaption: string): TLayout;
+begin
+    oFPage := Self;
+    aFPageBtns[iAIndex] := oAddButton(20 + iAIndex * PAGE_BTN_STEP, PAGE_BTN_Y, PAGE_BTN_W, sACaption,
+        PageClick);
+    aFPageBtns[iAIndex].Tag := iAIndex;
+    Result := TLayout.Create(Self);
+    Result.Parent := Self;
+    Result.SetBounds(0, PAGE_TOP, ClientWidth, ClientHeight - PAGE_TOP - 64);
+    Result.Visible := False;
+    aFPages[iAIndex] := Result;
+    oFPage := Result;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.ShowPage
+//** Parametri di ingresso: iAIndex: Integer
+//** Parametri di uscita: nessuno
+//** Scopo: Mostrare una pagina ed evidenziarne il pulsante.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.ShowPage(iAIndex: Integer);
+var
+    iPage: Integer;
+begin
+    for iPage := 0 to High(aFPages) do
+    begin
+        aFPages[iPage].Visible := iPage = iAIndex;
+        aFPageBtns[iPage].bHighlight := iPage = iAIndex;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.PageClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Mostrare la pagina associata al pulsante cliccato (Tag).
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.PageClick(oSender: TObject);
+begin
+    ShowPage((oSender as THoloButton).Tag);
+end;
+
+//** Interfaccia ********************************************************************************************
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BuildUI
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Costruire tutta l'interfaccia del setup.
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//** Funzionamento: cornice attorno alla finestra, titolo e pulsanti delle
+//** pagine in alto, tre pagine (Generale, Widget, Telemetria) al centro,
+//** pulsanti Default / Salva / Chiudi in basso. Le righe dell'elenco degli
+//** MFD non sono create qui ma da RebuildRows (chiamata da LoadValues).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BuildUI;
+var
+    eMode: TLayoutMode;
+    iItem: Integer;
+    dPosY, dFormWidth: Single;
+    oDragBar: TLayout;
+begin
+    oFPage := Self;
+    oAddFrame(0, 0, ClientWidth, ClientHeight);
+    oAddLabel(20, 12, 700, sTr('setup.title', 'HOLOTELEMETRY  ' + #$00B7 + '  SETUP'), 20, True).Height := 32;
+    oDragBar := TLayout.Create(Self);
+    oDragBar.Parent := Self;
+    oDragBar.SetBounds(0, 0, ClientWidth, PAGE_BTN_Y - 4);
+    oDragBar.HitTest := True;
+    oDragBar.Cursor := crSizeAll;
+    oDragBar.OnMouseDown := DragBarMouseDown;
+    dFormWidth := ClientWidth - 16;
+
+    //** pagina GENERALE ************************************************************************************
+    oNewPage(0, sTr('setup.page.general', 'Generale'));
+    oAddFrame(8, 0, dFormWidth, 112);
+    oAddLabel(20, 10, 300, sTr('setup.gen.look', 'ASPETTO'), 13, True);
+    oAddLabel(20, 42, 60, sTr('setup.gen.skin', 'Skin'));
+    oFSkin := oAddCombo(70, 40, 210);
+    for iItem := 0 to iSkinCount - 1 do
+        oFSkin.Items.Add(oSkinByIndex(iItem).sDisplayName);
+    oFSkin.OnChange := SkinChange;
+    oAddLabel(310, 42, 70, sTr('setup.gen.opacity', 'Opacita'''));
+    oFOpacity := TTrackBar.Create(Self);
+    oFOpacity.Parent := oFPage;
+    oFOpacity.SetBounds(380, 42, 250, 22);
+    oFOpacity.Min := 20;
+    oFOpacity.Max := 100;
+    oFAutoSkin := oAddCheck(20, 78, 600, sTr('setup.gen.autoskin',
+        'Skin automatica: colori del costruttore della nave su cui sei seduto'));
+
+    oAddFrame(8, 124, dFormWidth, 100);
+    oAddLabel(20, 134, 300, sTr('setup.gen.arrangement', 'DISPOSIZIONE'), 13, True);
+    oAddLabel(20, 166, 60, sTr('setup.gen.layout', 'Layout'));
+    oFLayout := oAddCombo(80, 164, 200);
+    for eMode := Low(TLayoutMode) to High(TLayoutMode) do
+        oFLayout.Items.Add(sLayoutText(eMode));
+    oAddLabel(310, 166, 70, sTr('setup.gen.margin', 'Margine'));
+    oFMargin := oAddNumber(380, 164, 65, 0, 500);
+    oAddLabel(470, 166, 80, sTr('setup.gen.spacing', 'Spaziatura'));
+    oFSpacing := oAddNumber(550, 164, 60, 0, 200);
+    oAddLabel(636, 166, 64, sTr('setup.gen.display', 'Schermo'));
+    oFDisplay := oAddCombo(700, 164, dFormWidth - 708);
+    oFDisplay.Items.Add(sDisplayCaption(0));
+    for iItem := 1 to iDisplayCount do
+        oFDisplay.Items.Add(sDisplayCaption(iItem));
+    oAddLabel(20, 196, dFormWidth - 40, sTr('setup.gen.layout.hint',
+        'Per spostare e ridimensionare gli MFD con il mouse sblocca il layout (barra comandi o ' +
+        'Ctrl+Alt+F8): il layout diventa Personalizzato.'), 10);
+
+    oAddFrame(8, 236, dFormWidth, 126);
+    oAddLabel(20, 246, 300, sTr('setup.gen.options', 'OPZIONI'), 13, True);
+    oFOnTop := oAddCheck(20, 278, 240, sTr('setup.gen.ontop', 'Sempre in primo piano'));
+    oFStartLocked := oAddCheck(280, 278, 480, sTr('setup.gen.startlocked', 'Avvia bloccato'));
+    oFAnimations := oAddCheck(20, 304, 700, sTr('setup.gen.animations',
+        'Animazioni (dissolvenze dei widget e transizioni dei valori)'));
+    oFShowBalance := oAddCheck(20, 330, 700, sTr('setup.gen.balance',
+        'Mostra il saldo aUEC nel registro eventi (toglilo se registri o trasmetti in diretta)'));
+
+    oAddFrame(8, 374, dFormWidth, 96);
+    oAddLabel(20, 384, 400, sTr('setup.gen.style', 'STILE DEI WIDGET'), 13, True);
+    oAddLabel(20, 416, 60, sTr('setup.gen.style.label', 'Stile'));
+    oFWidgetStyle := oAddCombo(80, 414, 360);
+    oFWidgetStyle.Items.Add(sTr('setup.gen.style.panel', 'Pannello (sfondo, cornice e titolo)'));
+    oFWidgetStyle.Items.Add(sTr('setup.gen.style.mfd', 'MFD (schermo da cockpit con cornice e tasti)'));
+    oFWidgetStyle.Items.Add(sTr('setup.gen.style.mfdmilled', 'MFD - Metallo fresato'));
+    oFWidgetStyle.Items.Add(sTr('setup.gen.style.mfdarmored', 'MFD - Corazzato militare'));
+    // lingua dell'interfaccia: cambiandola il setup si riapre nella nuova lingua
+    oAddLabel(470, 416, 60, sTr('setup.gen.language', 'Lingua'));
+    oFLang := oAddCombo(530, 414, 210);
+    aFLangs := aAvailableLanguages;
+    for iItem := 0 to High(aFLangs) do
+        oFLang.Items.Add(aFLangs[iItem].sName);
+    oFLang.OnChange := LangChange;
+    oAddLabel(20, 444, dFormWidth - 40, sTr('setup.gen.style.hint',
+        'Con le dimensioni automatiche, nello stile MFD la cornice si aggiunge attorno al ' +
+        'contenuto: gli MFD diventano un po'' piu'' grandi.'), 10);
+
+    //** pagina WIDGET **************************************************************************************
+    oNewPage(1, sTr('setup.page.widgets', 'Widget'));
+    oAddFrame(8, 0, dFormWidth, 360);
+    oAddLabel(COL_NUMBER + 8, 10, 30, '#', 10);
+    oAddLabel(COL_MODE + 8, 10, 110, sTr('setup.wid.col.mode', 'MFD'), 10);
+    oAddLabel(COL_TYPE + 8, 10, COL_TYPE_W, sTr('setup.wid.col.type', 'Widget / pagine'), 10);
+    oAddLabel(COL_VISIBILITY + 8, 10, 200, sTr('setup.wid.col.visibility', 'Visibilita'''), 10);
+    oAddLabel(COL_WIDTH + 8, 10, 66, sTr('setup.wid.col.width', 'Largh.'), 10);
+    oAddLabel(COL_HEIGHT + 8, 10, 66, sTr('setup.wid.col.height', 'Alt.'), 10);
+    oFRowsBox := TVertScrollBox.Create(Self);
+    oFRowsBox.Parent := oFPage;
+    oFRowsBox.SetBounds(8, 36, dFormWidth, 316);
+
+    oAddFrame(8, 372, dFormWidth, 100);
+    oAddLabel(20, 382, 300, sTr('setup.wid.add', 'AGGIUNGI UN MFD'), 13, True);
+    oFAddMode := oAddCombo(20, 412, 120);
+    oFAddMode.Items.Add(sTr('setup.wid.mode.single', 'Singolo'));
+    oFAddMode.Items.Add(sTr('setup.wid.mode.multi', 'Multiplo'));
+    oAddLabel(156, 414, 60, sTr('setup.wid.add.type', 'Widget'));
+    oFAddType := oAddCombo(216, 412, COL_TYPE_W);
+    for iItem := 0 to iWidgetClassCount - 1 do
+        oFAddType.Items.Add(oWidgetClassByIndex(iItem).sDisplayName);
+    oAddButton(466, 407, 140, sTr('setup.wid.btn.add', 'Aggiungi'), BtnAddClick);
+    oFCount := oAddLabel(624, 414, 300, '', 10);
+    oAddLabel(20, 444, dFormWidth - 40, sTr('setup.wid.hint',
+        'Larghezza e altezza 0 = automatiche. Un MFD multiplo mostra una pagina alla volta: ' +
+        'si cambia con i tasti in basso sulla cornice.'), 10);
+
+    //** pagina TELEMETRIA **********************************************************************************
+    oNewPage(2, sTr('setup.page.telemetry', 'Telemetria'));
+    oAddFrame(8, 0, dFormWidth, 160);
+    oAddLabel(20, 10, 400, sTr('setup.tlm.server', 'SERVER DELLA TELEMETRIA'), 13, True);
+    oAddLabel(20, 42, 60, sTr('setup.tlm.port', 'Porta'));
+    oFPort := oAddNumber(80, 40, 90, 1024, 65535);
+    oAddText(20, 74, dFormWidth - 40, 80, sTr('setup.tlm.port.hint',
+        'Deve essere la stessa di grpc.client.server.port nel file user.cfg del gioco (predefinita 2942). ' +
+        'HoloTelemetry si collega solo al server sul tuo PC (127.0.0.1).'));
+
+    oAddFrame(8, 172, dFormWidth, 140);
+    oAddLabel(20, 182, 400, sTr('setup.tlm.game', 'CARTELLA DEL GIOCO'), 13, True);
+    oFGameFolder := TEdit.Create(Self);
+    oFGameFolder.Parent := oFPage;
+    oFGameFolder.SetBounds(20, 214, dFormWidth - 200, 24);
+    oAddButton(dFormWidth - 166, 209, 150, sTr('setup.tlm.btn.browse', 'Sfoglia'), BtnBrowseClick);
+    oAddText(20, 248, dFormWidth - 40, 60, sTr('setup.tlm.game.hint',
+        'Vuota = ricerca automatica nei percorsi abituali. Per aggiungere a user.cfg le righe che ' +
+        'attivano la telemetria usa il pulsante "Gioco" della barra comandi.'));
+
+    oAddFrame(8, 324, dFormWidth, 140);
+    oAddLabel(20, 334, 400, sTr('setup.tlm.pass', 'PASSPHRASE DELLA TELEMETRIA'), 13, True);
+    oFPassphrase := TEdit.Create(Self);
+    oFPassphrase.Parent := oFPage;
+    oFPassphrase.SetBounds(20, 366, dFormWidth - 200, 24);
+    oFPassphrase.MaxLength := MAX_PASSPHRASE;
+    oAddButton(dFormWidth - 166, 361, 150, sTr('setup.tlm.btn.paste', 'Incolla'), BtnPasteClick);
+    oAddText(20, 400, dFormWidth - 40, 60, sTr('setup.tlm.pass.hint',
+        'Nel gioco: Opzioni, "Passphrase telemetria di gioco": selezionala per copiarla, poi premi ' +
+        'Incolla. Se nel gioco premi Rigenera, va copiata di nuovo. Vuota = nessuna passphrase.'));
+
+    //** pagina INFO (come in HoloInput) *******************************************************************
+    oNewPage(3, sTr('setup.page.info', 'Info'));
+    oFDossier := THoloDossierCard.Create(Self);
+    oFDossier.Parent := oFPage;
+    oFDossier.SetBounds(20, 10, 600, 340);
+    oFInfoCard := THoloInfoCard.Create(Self);
+    oFInfoCard.Parent := oFPage;
+    oFInfoCard.SetBounds(640, 10, 480, 340);
+    oAddButton(20, 364, 300, sTr('setup.info.btn.dossier', 'Apri il Citizen Dossier su RSI'),
+        BtnDossierClick);
+    oAddButton(336, 364, 284, sTr('setup.info.btn.project', 'Pagina del progetto su GitHub'), BtnProjectClick);
+    // aggiornamenti dalla pagina delle release su GitHub (Holo.Updater)
+    oAddButton(640, 364, 260, sTr('setup.info.btn.update', 'Controlla aggiornamenti'), BtnUpdateClick);
+    oFCheckUpdates := oAddCheck(915, 370, 210, sTr('setup.info.checkupdates', 'Controlla all''avvio'));
+    // avviso per i fan richiesto da RSI: testo esatto (FAN_NOTICE), ben visibile, con il link al sito
+    // ufficiale; sotto, la traduzione (o, in inglese, da dove viene l'avviso)
+    oAddFrame(8, 412, dFormWidth, 160);
+    oAddLabel(20, 422, 600, sTr('setup.info.fan.title', 'PROGETTO DI FAN NON UFFICIALE'), 13, True);
+    oAddText(20, 450, dFormWidth - 40, 44, FAN_NOTICE).TextSettings.Font.Size := 12;
+    oAddText(20, 494, dFormWidth - 40, 30, sTr('fan.notice.note', 'Traduzione: questo e'' un ' +
+        'fansite non ufficiale di Star Citizen, non affiliato al gruppo di societa'' Cloud Imperium. ' +
+        'Tutti i contenuti non creati dall''autore o dagli utenti appartengono ai rispettivi proprietari.'));
+    oAddButton(20, 526, 300, sTr('setup.info.btn.official', 'Sito ufficiale di Star Citizen'),
+        BtnOfficialSiteClick);
+
+    //** comandi in basso ***********************************************************************************
+    oFPage := Self;
+    dPosY := ClientHeight - 52;
+    oAddButton(20, dPosY, 130, sTr('setup.btn.default', 'Default'), BtnDefaultsClick);
+    oAddButton(ClientWidth - 290, dPosY, 130, sTr('setup.btn.save', 'Salva'), BtnSaveClick);
+    oAddButton(ClientWidth - 150, dPosY, 130, sTr('setup.btn.close', 'Chiudi'), BtnCloseClick);
+
+    ShowPage(0);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.LoadValues
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Popolare i campi con i valori della configurazione di lavoro.
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//** Funzionamento: bFLoading evita che i gestori OnChange reagiscano ai
+//** valori scritti da qui. L'elenco degli MFD viene copiato in aFMfds (le
+//** liste delle pagine con Copy, cosi' le modifiche non toccano la
+//** configurazione finche' non si salva); un MFD con piu' pagine e'
+//** multiplo. Alla fine applica i colori della skin scelta e ricostruisce le
+//** righe dell'elenco.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.LoadValues;
+var
+    iMfd, iLang: Integer;
+begin
+    bFLoading := True;
+    try
+        oFSkin.ItemIndex := Max(0, iSkinIndexOf(oFConfig.sSkinId));
+        oFAutoSkin.IsChecked := oFConfig.bAutoSkin;
+        oFOpacity.Value := Round(oFConfig.dOpacity * 100);
+        oFLayout.ItemIndex := Ord(oFConfig.eLayout);
+        oFWidgetStyle.ItemIndex := Ord(oFConfig.eWidgetStyle);
+        oFLang.ItemIndex := -1;
+        for iLang := 0 to High(aFLangs) do
+            if SameText(aFLangs[iLang].sId, oFConfig.sLanguage) then
+                oFLang.ItemIndex := iLang;
+        oFMargin.Value := oFConfig.iMargin;
+        oFSpacing.Value := oFConfig.iSpacing;
+        oFDisplay.ItemIndex := Min(oFConfig.iDisplay, oFDisplay.Count - 1);
+        oFOnTop.IsChecked := oFConfig.bStayOnTop;
+        oFStartLocked.IsChecked := oFConfig.bStartLocked;
+        oFCheckUpdates.IsChecked := oFConfig.bCheckUpdates;
+        oFAnimations.IsChecked := oFConfig.bAnimations;
+        oFShowBalance.IsChecked := oFConfig.bShowBalance;
+        oFPort.Value := oFConfig.iTelemetryPort;
+        oFGameFolder.Text := oFConfig.sGameFolder;
+        oFPassphrase.Text := oFConfig.sTelemetryPassphrase;
+        oFAddMode.ItemIndex := 0;
+        if oFAddType.Count > 0 then
+            oFAddType.ItemIndex := 0;
+        SetLength(aFMfds, Length(oFConfig.aMfds));
+        for iMfd := 0 to High(aFMfds) do
+        begin
+            aFMfds[iMfd].rEntry := oFConfig.aMfds[iMfd];
+            aFMfds[iMfd].rEntry.aPages := Copy(oFConfig.aMfds[iMfd].aPages);
+            aFMfds[iMfd].bMulti := Length(aFMfds[iMfd].rEntry.aPages) > 1;
+        end;
+    finally
+        bFLoading := False;
+    end;
+    ApplyColors;
+    RebuildRows;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.ReadValues
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Copiare i valori dei campi nella configurazione di lavoro (premendo Salva).
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//** Funzionamento: l'elenco degli MFD viene prima riletto dalle righe
+//** (ReadRows), poi copiato nella configurazione (liste delle pagine con
+//** Copy); la pagina mostrata da ogni MFD viene riportata nei limiti, perche'
+//** le pagine possono essere cambiate.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.ReadValues;
+var
+    oSkinClass: TSkinClass;
+    iMfd: Integer;
+begin
+    oSkinClass := oSkinByIndex(oFSkin.ItemIndex);
+    if oSkinClass <> nil then
+        oFConfig.sSkinId := oSkinClass.sId;
+    oFConfig.bAutoSkin := oFAutoSkin.IsChecked;
+    oFConfig.dOpacity := EnsureRange(oFOpacity.Value / 100, 0.2, 1);
+    if oFLayout.ItemIndex >= 0 then
+        oFConfig.eLayout := TLayoutMode(oFLayout.ItemIndex);
+    if oFWidgetStyle.ItemIndex >= 0 then
+        oFConfig.eWidgetStyle := TWidgetStyle(EnsureRange(oFWidgetStyle.ItemIndex, 0,
+            Ord(High(TWidgetStyle))));
+    if oFLang.ItemIndex >= 0 then
+        oFConfig.sLanguage := aFLangs[oFLang.ItemIndex].sId;
+    oFConfig.iMargin := Round(oFMargin.Value);
+    oFConfig.iSpacing := Round(oFSpacing.Value);
+    if oFDisplay.ItemIndex >= 0 then
+        oFConfig.iDisplay := oFDisplay.ItemIndex;
+    oFConfig.bStayOnTop := oFOnTop.IsChecked;
+    oFConfig.bStartLocked := oFStartLocked.IsChecked;
+    oFConfig.bCheckUpdates := oFCheckUpdates.IsChecked;
+    oFConfig.bAnimations := oFAnimations.IsChecked;
+    oFConfig.bShowBalance := oFShowBalance.IsChecked;
+    oFConfig.iTelemetryPort := Round(oFPort.Value);
+    oFConfig.sGameFolder := Trim(oFGameFolder.Text);
+    oFConfig.sTelemetryPassphrase := sCleanPassphrase(oFPassphrase.Text);
+    ReadRows;
+    SetLength(oFConfig.aMfds, Length(aFMfds));
+    for iMfd := 0 to High(aFMfds) do
+    begin
+        oFConfig.aMfds[iMfd] := aFMfds[iMfd].rEntry;
+        oFConfig.aMfds[iMfd].aPages := Copy(aFMfds[iMfd].rEntry.aPages);
+        oFConfig.aMfds[iMfd].iPage := EnsureRange(oFConfig.aMfds[iMfd].iPage, 0,
+            Max(0, High(oFConfig.aMfds[iMfd].aPages)));
+    end;
+end;
+
+//** Elenco dei widget **************************************************************************************
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.ReadRows
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Rileggere dalle righe a schermo l'elenco di lavoro degli MFD (aFMfds).
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: dalla riga di un MFD si leggono visibilita', larghezza e
+//** altezza (iMfdSize: 0 = automatiche) e, se l'MFD e' singolo, il tipo della
+//** sua unica pagina; dalle righe delle pagine il tipo di ogni pagina. Una
+//** riga con una classe non registrata mantiene il suo Id originale
+//** (sRowClassId). Singolo / multiplo non si legge qui: lo cambia subito
+//** RowModeChange.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.ReadRows;
+var
+    iRow, iMfd: Integer;
+    rRow: TMfdRowCtl;
+begin
+    for iRow := 0 to High(aFRows) do
+    begin
+        rRow := aFRows[iRow];
+        iMfd := rRow.iMfd;
+        if (iMfd < 0) or (iMfd > High(aFMfds)) then
+            Continue;
+        case rRow.eKind of
+            rkMfd:
+                begin
+                    if rRow.oVisibility.ItemIndex = Ord(wvWithData) then
+                        aFMfds[iMfd].rEntry.eVisibility := wvWithData
+                    else
+                        aFMfds[iMfd].rEntry.eVisibility := wvAlways;
+                    aFMfds[iMfd].rEntry.iW := iMfdSize(Round(rRow.oW.Value));
+                    aFMfds[iMfd].rEntry.iH := iMfdSize(Round(rRow.oH.Value));
+                    if not aFMfds[iMfd].bMulti and (rRow.oType <> nil) and
+                        (Length(aFMfds[iMfd].rEntry.aPages) > 0) then
+                        aFMfds[iMfd].rEntry.aPages[0] := sRowClassId(rRow);
+                end;
+            rkPage:
+                if (rRow.iPage >= 0) and (rRow.iPage <= High(aFMfds[iMfd].rEntry.aPages)) then
+                    aFMfds[iMfd].rEntry.aPages[rRow.iPage] := sRowClassId(rRow);
+        end;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oRowLabel
+//** Parametri di ingresso: dAPosX, dAPosY, dAWidth: Single; sAText: string
+//** Parametri di uscita: Result: TLabel
+//** Scopo: Creare un'etichetta di una riga dell'elenco degli MFD.
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: come oAddLabel ma senza registrarla in oFTexts (le righe
+//** vengono liberate e ricreate spesso); il colore lo da' ApplyRowColors.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oRowLabel(dAPosX, dAPosY, dAWidth: Single; const sAText: string): TLabel;
+begin
+    Result := TLabel.Create(Self);
+    Result.Parent := oFRowsBox;
+    Result.SetBounds(dAPosX, dAPosY, dAWidth, 22);
+    Result.StyledSettings := Result.StyledSettings - [TStyledSetting.Family,
+        TStyledSetting.Size, TStyledSetting.FontColor];
+    Result.TextSettings.Font.Family := SETUP_FONT;
+    Result.TextSettings.Font.Size := 12;
+    Result.Text := sAText;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.oTypeCombo
+//** Parametri di ingresso: dAPosX, dAPosY: Single; sAClassId: string
+//** Parametri di uscita: Result: TComboBox; sAUnknownId: string
+//** Scopo: Creare la combo del tipo di widget di una riga, con la classe sAClassId scelta.
+//** Data Ultima Modifica: 05/12/2026
+//***********************************************************************************************************
+//** Funzionamento: elenca le classi registrate; una classe sconosciuta
+//** (sAUnknownId <> '') compare in fondo come "sconosciuto: <id>" e resta
+//** scelta finche' non se ne sceglie un'altra.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.oTypeCombo(dAPosX, dAPosY: Single; const sAClassId: string;
+    out sAUnknownId: string): TComboBox;
+var
+    iClass: Integer;
+    oClass: TTelemetryWidgetClass;
+begin
+    sAUnknownId := '';
+    Result := oAddCombo(dAPosX, dAPosY, COL_TYPE_W);
+    for iClass := 0 to iWidgetClassCount - 1 do
+        Result.Items.Add(oWidgetClassByIndex(iClass).sDisplayName);
+    oClass := oFindWidgetClass(sAClassId);
+    if oClass <> nil then
+    begin
+        for iClass := 0 to iWidgetClassCount - 1 do
+            if oWidgetClassByIndex(iClass) = oClass then
+                Result.ItemIndex := iClass;
+    end
+    else if sAClassId <> '' then
+    begin
+        sAUnknownId := sAClassId;
+        Result.Items.Add(sTrFmt('setup.wid.unknown', 'sconosciuto: %s', [sAClassId]));
+        Result.ItemIndex := Result.Count - 1;
+    end
+    else if Result.Count > 0 then
+        Result.ItemIndex := 0;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.sRowClassId
+//** Parametri di ingresso: rARow: TMfdRowCtl
+//** Parametri di uscita: Result: string
+//** Scopo: Id della classe scelta nella combo del tipo di una riga.
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: una voce delle classi registrate da' il loro Id; la voce
+//** "sconosciuto" (in fondo) da' l'Id originale della riga.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.sRowClassId(const rARow: TMfdRowCtl): string;
+var
+    oClass: TTelemetryWidgetClass;
+begin
+    Result := rARow.sUnknownId;
+    if rARow.oType = nil then
+        Exit;
+    oClass := oWidgetClassByIndex(rARow.oType.ItemIndex);
+    if oClass <> nil then
+        Result := oClass.sId;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.FreeRows
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Liberare tutti i controlli delle righe dell'elenco degli MFD.
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: i pulsanti vengono prima tolti da oFButtons (la lista che
+//** ApplyColors colora); i controlli non usati da una riga sono nil e Free li
+//** ignora.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.FreeRows;
+var
+    iRow: Integer;
+begin
+    for iRow := 0 to High(aFRows) do
+    begin
+        oFButtons.Remove(aFRows[iRow].oUp);
+        oFButtons.Remove(aFRows[iRow].oDown);
+        oFButtons.Remove(aFRows[iRow].oRemove);
+        oFButtons.Remove(aFRows[iRow].oAdd);
+        aFRows[iRow].oNumber.Free;
+        aFRows[iRow].oMode.Free;
+        aFRows[iRow].oType.Free;
+        aFRows[iRow].oPages.Free;
+        aFRows[iRow].oVisibility.Free;
+        aFRows[iRow].oW.Free;
+        aFRows[iRow].oH.Free;
+        aFRows[iRow].oUp.Free;
+        aFRows[iRow].oDown.Free;
+        aFRows[iRow].oRemove.Free;
+        aFRows[iRow].oAdd.Free;
+    end;
+    aFRows := nil;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.RebuildRows
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Ricreare le righe dell'elenco degli MFD da aFMfds.
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: libera le righe esistenti e, dentro il riquadro a
+//** scorrimento, crea per ogni MFD:
+//**   - la riga dell'MFD: numero, Singolo / Multiplo, il tipo di widget (MFD
+//**     singolo) oppure il numero di pagine (MFD multiplo), visibilita',
+//**     larghezza e altezza (0 = automatiche) e i pulsanti SU / GIU' / TOGLI;
+//**   - solo per un MFD multiplo, una riga per pagina ("pagina N", tipo di
+//**     widget, SU / GIU' / TOGLI; TOGLI manca se la pagina e' l'unica) e,
+//**     se le pagine sono meno di MAX_PAGES, la riga con il tipo da aggiungere
+//**     e il pulsante AGGIUNGI PAGINA.
+//** Il Tag dei controlli e' la posizione della riga in aFRows. SU sulla prima
+//** riga e GIU' sull'ultima (dell'elenco o delle pagine) sono nascosti.
+//** Aggiorna il conteggio degli MFD.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.RebuildRows;
+var
+    iMfd, iPage, iRow: Integer;
+    dPosY: Single;
+    eVisibility: TWidgetVisibility;
+    rRow: TMfdRowCtl;
+    sUnknownId: string;
+
+    //***********************************************************************************************************
+    //***********************************************************************************************************
+    //** Autore: Citizen GattoMatto
+    //** Nome procedura: AddButtons
+    //** Parametri di ingresso: bAFirst, bALast, bACanRemove: Boolean
+    //** Parametri di uscita: nessuno
+    //** Scopo: Creare i pulsanti SU / GIU' / TOGLI della riga in costruzione (rRow).
+    //** Data Ultima Modifica: 28/11/2026
+    //***********************************************************************************************************
+    //***********************************************************************************************************
+    procedure AddButtons(bAFirst, bALast, bACanRemove: Boolean);
+    begin
+        rRow.oUp := oAddButton(COL_UP, dPosY - 3, 46, sTr('setup.wid.btn.up', 'Su'), RowUpClick);
+        rRow.oDown := oAddButton(COL_DOWN, dPosY - 3, 46, sTr('setup.wid.btn.down', 'Giu'''), RowDownClick);
+        rRow.oRemove := oAddButton(COL_REMOVE, dPosY - 3, 66, sTr('setup.wid.btn.remove', 'Togli'),
+            RowRemoveClick);
+        rRow.oUp.Height := 30;
+        rRow.oDown.Height := 30;
+        rRow.oRemove.Height := 30;
+        rRow.oUp.Tag := iRow;
+        rRow.oDown.Tag := iRow;
+        rRow.oRemove.Tag := iRow;
+        rRow.oUp.Visible := not bAFirst;
+        rRow.oDown.Visible := not bALast;
+        rRow.oRemove.Visible := bACanRemove;
+    end;
+
+    //***********************************************************************************************************
+    //***********************************************************************************************************
+    //** Autore: Citizen GattoMatto
+    //** Nome procedura: AddRow
+    //** Parametri di ingresso: nessuno
+    //** Parametri di uscita: nessuno
+    //** Scopo: Aggiungere a aFRows la riga in costruzione (rRow) e passare alla riga successiva.
+    //** Data Ultima Modifica: 05/12/2026
+    //***********************************************************************************************************
+    //***********************************************************************************************************
+    procedure AddRow;
+    begin
+        ApplyRowColors(rRow);
+        aFRows := aFRows + [rRow];
+        Inc(iRow);
+        dPosY := dPosY + ROW_DY;
+    end;
+
+begin
+    FreeRows;
+    bFLoading := True;
+    try
+        oFPage := oFRowsBox;
+        iRow := 0;
+        dPosY := 4;
+        for iMfd := 0 to High(aFMfds) do
+        begin
+            // riga dell'MFD
+            rRow := Default(TMfdRowCtl);
+            rRow.eKind := rkMfd;
+            rRow.iMfd := iMfd;
+            rRow.iPage := -1;
+            rRow.oNumber := oRowLabel(COL_NUMBER, dPosY + 2, 26, IntToStr(iMfd + 1));
+            rRow.oMode := oAddCombo(COL_MODE, dPosY, 110);
+            rRow.oMode.Items.Add(sTr('setup.wid.mode.single', 'Singolo'));
+            rRow.oMode.Items.Add(sTr('setup.wid.mode.multi', 'Multiplo'));
+            rRow.oMode.ItemIndex := Ord(aFMfds[iMfd].bMulti);
+            rRow.oMode.Tag := iRow;
+            rRow.oMode.OnChange := RowModeChange;
+            if aFMfds[iMfd].bMulti then
+                rRow.oPages := oRowLabel(COL_TYPE + 8, dPosY + 2, COL_TYPE_W - 8,
+                    sTrFmt('setup.wid.pages', 'Pagine: %d (massimo %d)',
+                    [Length(aFMfds[iMfd].rEntry.aPages), MAX_PAGES]))
+            else if Length(aFMfds[iMfd].rEntry.aPages) > 0 then
+            begin
+                rRow.oType := oTypeCombo(COL_TYPE, dPosY, aFMfds[iMfd].rEntry.aPages[0], sUnknownId);
+                rRow.sUnknownId := sUnknownId;
+            end;
+            rRow.oVisibility := oAddCombo(COL_VISIBILITY, dPosY, 200);
+            for eVisibility := Low(TWidgetVisibility) to High(TWidgetVisibility) do
+                rRow.oVisibility.Items.Add(sVisibilityText(eVisibility));
+            rRow.oVisibility.ItemIndex := Ord(aFMfds[iMfd].rEntry.eVisibility);
+            rRow.oW := oAddNumber(COL_WIDTH, dPosY, 66, 0, MFD_SIZE_MAX);
+            rRow.oH := oAddNumber(COL_HEIGHT, dPosY, 66, 0, MFD_SIZE_MAX);
+            rRow.oW.Value := aFMfds[iMfd].rEntry.iW;
+            rRow.oH.Value := aFMfds[iMfd].rEntry.iH;
+            AddButtons(iMfd = 0, iMfd = High(aFMfds), True);
+            AddRow;
+
+            if not aFMfds[iMfd].bMulti then
+                Continue;
+            // righe delle pagine dell'MFD multiplo
+            for iPage := 0 to High(aFMfds[iMfd].rEntry.aPages) do
+            begin
+                rRow := Default(TMfdRowCtl);
+                rRow.eKind := rkPage;
+                rRow.iMfd := iMfd;
+                rRow.iPage := iPage;
+                rRow.oNumber := oRowLabel(COL_MODE + 16, dPosY + 2, 94,
+                    sTrFmt('setup.wid.page', 'pagina %d', [iPage + 1]));
+                rRow.oType := oTypeCombo(COL_TYPE, dPosY, aFMfds[iMfd].rEntry.aPages[iPage], sUnknownId);
+                rRow.sUnknownId := sUnknownId;
+                AddButtons(iPage = 0, iPage = High(aFMfds[iMfd].rEntry.aPages),
+                    Length(aFMfds[iMfd].rEntry.aPages) > 1);
+                AddRow;
+            end;
+            // riga per aggiungere una pagina
+            if Length(aFMfds[iMfd].rEntry.aPages) < MAX_PAGES then
+            begin
+                rRow := Default(TMfdRowCtl);
+                rRow.eKind := rkAddPage;
+                rRow.iMfd := iMfd;
+                rRow.iPage := -1;
+                rRow.oType := oTypeCombo(COL_TYPE, dPosY, '', sUnknownId);
+                rRow.oAdd := oAddButton(COL_VISIBILITY, dPosY - 3, 170,
+                    sTr('setup.wid.btn.addpage', 'Aggiungi pagina'), RowAddPageClick);
+                rRow.oAdd.Height := 30;
+                rRow.oAdd.Tag := iRow;
+                AddRow;
+            end;
+        end;
+    finally
+        oFPage := Self;
+        bFLoading := False;
+    end;
+    oFCount.Text := sTrFmt('setup.wid.count', 'MFD nell''elenco: %d (massimo %d)',
+        [Length(aFMfds), MAX_MFDS]);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.QueueRebuildRows
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Ricostruire le righe dopo che il gestore del click in corso e' terminato.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//** Funzionamento: il pulsante premuto (SU / GIU' / TOGLI) appartiene a una
+//** riga che RebuildRows libera: la ricostruzione viene messa in coda e
+//** saltata se nel frattempo il setup e' stato chiuso (oGActiveSetup).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.QueueRebuildRows;
+var
+    oSetup: TfrmSetup;
+begin
+    oSetup := Self;
+    TThread.ForceQueue(nil,
+        procedure
+        begin
+            if oGActiveSetup = oSetup then
+                oSetup.RebuildRows;
+        end);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.RowModeChange
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Cambiato Singolo / Multiplo di un MFD: rifare le sue righe.
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: da singolo a multiplo la pagina attuale diventa la prima
+//** pagina (sotto compaiono le righe delle pagine); da multiplo a singolo
+//** resta solo la prima pagina. La ricostruzione e' rimandata perche' la
+//** combo fa parte della riga che viene liberata.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.RowModeChange(oSender: TObject);
+var
+    iRow, iMfd: Integer;
+    bMulti: Boolean;
+begin
+    if bFLoading then
+        Exit;
+    iRow := (oSender as TComboBox).Tag;
+    if (iRow < 0) or (iRow > High(aFRows)) then
+        Exit;
+    ReadRows;
+    iMfd := aFRows[iRow].iMfd;
+    bMulti := aFRows[iRow].oMode.ItemIndex = 1;
+    if bMulti = aFMfds[iMfd].bMulti then
+        Exit;
+    aFMfds[iMfd].bMulti := bMulti;
+    if not bMulti and (Length(aFMfds[iMfd].rEntry.aPages) > 1) then
+        SetLength(aFMfds[iMfd].rEntry.aPages, 1);
+    QueueRebuildRows;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.RowUpClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Spostare un MFD, o una pagina dentro il suo MFD, di un posto verso l'inizio (pulsante SU).
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.RowUpClick(oSender: TObject);
+var
+    iRow, iMfd, iPage: Integer;
+    rMfd: TSetupMfd;
+    sPage: string;
+begin
+    iRow := (oSender as THoloButton).Tag;
+    if (iRow < 0) or (iRow > High(aFRows)) then
+        Exit;
+    ReadRows;
+    iMfd := aFRows[iRow].iMfd;
+    iPage := aFRows[iRow].iPage;
+    if aFRows[iRow].eKind = rkMfd then
+    begin
+        if (iMfd <= 0) or (iMfd > High(aFMfds)) then
+            Exit;
+        rMfd := aFMfds[iMfd - 1];
+        aFMfds[iMfd - 1] := aFMfds[iMfd];
+        aFMfds[iMfd] := rMfd;
+    end
+    else
+    begin
+        if (iPage <= 0) or (iPage > High(aFMfds[iMfd].rEntry.aPages)) then
+            Exit;
+        sPage := aFMfds[iMfd].rEntry.aPages[iPage - 1];
+        aFMfds[iMfd].rEntry.aPages[iPage - 1] := aFMfds[iMfd].rEntry.aPages[iPage];
+        aFMfds[iMfd].rEntry.aPages[iPage] := sPage;
+    end;
+    QueueRebuildRows;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.RowDownClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Spostare un MFD, o una pagina dentro il suo MFD, di un posto verso la fine (pulsante
+//**        GIU').
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.RowDownClick(oSender: TObject);
+var
+    iRow, iMfd, iPage: Integer;
+    rMfd: TSetupMfd;
+    sPage: string;
+begin
+    iRow := (oSender as THoloButton).Tag;
+    if (iRow < 0) or (iRow > High(aFRows)) then
+        Exit;
+    ReadRows;
+    iMfd := aFRows[iRow].iMfd;
+    iPage := aFRows[iRow].iPage;
+    if aFRows[iRow].eKind = rkMfd then
+    begin
+        if (iMfd < 0) or (iMfd >= High(aFMfds)) then
+            Exit;
+        rMfd := aFMfds[iMfd + 1];
+        aFMfds[iMfd + 1] := aFMfds[iMfd];
+        aFMfds[iMfd] := rMfd;
+    end
+    else
+    begin
+        if (iPage < 0) or (iPage >= High(aFMfds[iMfd].rEntry.aPages)) then
+            Exit;
+        sPage := aFMfds[iMfd].rEntry.aPages[iPage + 1];
+        aFMfds[iMfd].rEntry.aPages[iPage + 1] := aFMfds[iMfd].rEntry.aPages[iPage];
+        aFMfds[iMfd].rEntry.aPages[iPage] := sPage;
+    end;
+    QueueRebuildRows;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.RowRemoveClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Togliere un MFD dall'elenco, o una pagina dal suo MFD (pulsante TOGLI).
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: l'ultima pagina di un MFD non si toglie (il pulsante e'
+//** nascosto): per eliminarlo si toglie l'MFD.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.RowRemoveClick(oSender: TObject);
+var
+    iRow, iMfd, iPage: Integer;
+begin
+    iRow := (oSender as THoloButton).Tag;
+    if (iRow < 0) or (iRow > High(aFRows)) then
+        Exit;
+    ReadRows;
+    iMfd := aFRows[iRow].iMfd;
+    iPage := aFRows[iRow].iPage;
+    if aFRows[iRow].eKind = rkMfd then
+    begin
+        if (iMfd < 0) or (iMfd > High(aFMfds)) then
+            Exit;
+        Delete(aFMfds, iMfd, 1);
+    end
+    else
+    begin
+        if (iPage < 0) or (iPage > High(aFMfds[iMfd].rEntry.aPages)) or
+            (Length(aFMfds[iMfd].rEntry.aPages) <= 1) then
+            Exit;
+        Delete(aFMfds[iMfd].rEntry.aPages, iPage, 1);
+    end;
+    QueueRebuildRows;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.RowAddPageClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Aggiungere in fondo a un MFD multiplo una pagina del tipo scelto (pulsante AGGIUNGI
+//**        PAGINA).
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: oltre MAX_PAGES pagine non aggiunge nulla (la riga non
+//** c'e'). La ricostruzione e' rimandata perche' il pulsante fa parte della
+//** riga che viene liberata.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.RowAddPageClick(oSender: TObject);
+var
+    iRow, iMfd: Integer;
+    sClassId: string;
+begin
+    iRow := (oSender as THoloButton).Tag;
+    if (iRow < 0) or (iRow > High(aFRows)) then
+        Exit;
+    sClassId := sRowClassId(aFRows[iRow]);
+    if sClassId = '' then
+        Exit;
+    ReadRows;
+    iMfd := aFRows[iRow].iMfd;
+    if (iMfd < 0) or (iMfd > High(aFMfds)) or (Length(aFMfds[iMfd].rEntry.aPages) >= MAX_PAGES) then
+        Exit;
+    aFMfds[iMfd].rEntry.aPages := aFMfds[iMfd].rEntry.aPages + [sClassId];
+    QueueRebuildRows;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnAddClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Aggiungere in fondo all'elenco un MFD del tipo scelto (pulsante AGGIUNGI).
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//** Funzionamento: il nuovo MFD e' singolo o multiplo come scelto, con il
+//** widget scelto come (prima) pagina, "visibile se ci sono dati" e con le
+//** dimensioni automatiche; a un multiplo si aggiungono poi le altre pagine
+//** dalla sua riga AGGIUNGI PAGINA. Oltre MAX_MFDS non aggiunge nulla. La
+//** pagina scorre fino in fondo.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnAddClick(oSender: TObject);
+var
+    oClass: TTelemetryWidgetClass;
+    rMfd: TSetupMfd;
+begin
+    oClass := oWidgetClassByIndex(oFAddType.ItemIndex);
+    if oClass = nil then
+        Exit;
+    ReadRows;
+    if Length(aFMfds) >= MAX_MFDS then
+        Exit;
+    rMfd := Default(TSetupMfd);
+    rMfd.rEntry.aPages := [oClass.sId];
+    rMfd.rEntry.eVisibility := wvWithData;
+    rMfd.bMulti := oFAddMode.ItemIndex = 1;
+    aFMfds := aFMfds + [rMfd];
+    RebuildRows;
+    oFRowsBox.ViewportPosition := PointF(0, Max(0, Length(aFRows) * ROW_DY - oFRowsBox.Height + 8));
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnBrowseClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Scegliere la cartella del gioco (pulsante SFOGLIA).
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnBrowseClick(oSender: TObject);
+var
+    sFolder: string;
+begin
+    sFolder := Trim(oFGameFolder.Text);
+    if SelectDirectory(sTr('setup.tlm.game', 'CARTELLA DEL GIOCO'), '', sFolder) then
+        oFGameFolder.Text := sFolder;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnDossierClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Aprire il Citizen Dossier dell'autore su RSI (pagina Info).
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnDossierClick(oSender: TObject);
+begin
+    OpenUrl(DOSSIER_URL);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnProjectClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Aprire la pagina del progetto su GitHub (sorgenti, release, segnalazioni).
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnProjectClick(oSender: TObject);
+begin
+    OpenUrl(PROJECT_URL);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnUpdateClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Chiudere il Setup e chiedere alla finestra principale di controllare gli aggiornamenti.
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//** Funzionamento: come in HoloInput applica e salva le modifiche fatte nel
+//** Setup (mrOk); il controllo, l'eventuale download con la barra di
+//** progresso e il riavvio li esegue la finestra principale.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnUpdateClick(oSender: TObject);
+begin
+    ReadValues;
+    bFUpdateRequested := True;
+    ModalResult := mrOk;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnOfficialSiteClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Aprire il sito ufficiale di Star Citizen (link richiesto accanto all'avviso per i fan).
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnOfficialSiteClick(oSender: TObject);
+begin
+    OpenUrl(OFFICIAL_SITE_URL);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnPasteClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Copiare nel campo la passphrase dagli appunti (pulsante INCOLLA).
+//** Data Ultima Modifica: 05/12/2026
+//***********************************************************************************************************
+//** Funzionamento: il gioco copia la passphrase negli appunti quando la si
+//** seleziona nelle opzioni. Il testo viene ripulito come lo accetta il
+//** gioco (sCleanPassphrase); se gli appunti sono vuoti o non contengono
+//** testo il campo non cambia.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnPasteClick(oSender: TObject);
+var
+    oClipboard: IFMXClipboardService;
+    sText: string;
+begin
+    if not TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService, oClipboard) then
+        Exit;
+    sText := sCleanPassphrase(oClipboard.GetClipboard.ToString);
+    if sText <> '' then
+        oFPassphrase.Text := sText;
+end;
+
+//** Colori e comandi ***************************************************************************************
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.ApplyColors
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Colorare la finestra di Setup con la skin scelta nella combo.
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.ApplyColors;
+var
+    oTextControl: TPresentedTextControl;
+    oButton: THoloButton;
+    oFrame: THoloFrame;
+    oSkinClass: TSkinClass;
+    iRow: Integer;
+begin
+    oSkinClass := oSkinByIndex(oFSkin.ItemIndex);
+    if oSkinClass <> nil then
+        rFColors := oSkinClass.rColors
+    else
+        rFColors := rDefaultSkinColors;
+    Fill.Kind := TBrushKind.Solid;
+    Fill.Color := iWithAlpha(iMixColors(rFColors.iPanelBack, TAlphaColors.Black, 0.35), $FF);
+    for oTextControl in oFTexts do
+        oTextControl.TextSettings.FontColor := rFColors.iText;
+    for oButton in oFButtons do
+        oButton.SetColors(rFColors);
+    for oFrame in oFFrames do
+        oFrame.SetColors(rFColors);
+    for iRow := 0 to High(aFRows) do
+        ApplyRowColors(aFRows[iRow]);
+    if oFDossier <> nil then
+        oFDossier.SetColors(rFColors);
+    if oFInfoCard <> nil then
+        oFInfoCard.SetColors(rFColors);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.ApplyRowColors
+//** Parametri di ingresso: rARow: TMfdRowCtl
+//** Parametri di uscita: nessuno
+//** Scopo: Colorare le etichette e i pulsanti di una riga dell'elenco degli MFD.
+//** Data Ultima Modifica: 28/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.ApplyRowColors(const rARow: TMfdRowCtl);
+begin
+    if rARow.oNumber <> nil then
+        rARow.oNumber.TextSettings.FontColor := rFColors.iText;
+    if rARow.oPages <> nil then
+        rARow.oPages.TextSettings.FontColor := rFColors.iText;
+    if rARow.oUp <> nil then
+        rARow.oUp.SetColors(rFColors);
+    if rARow.oDown <> nil then
+        rARow.oDown.SetColors(rFColors);
+    if rARow.oRemove <> nil then
+        rARow.oRemove.SetColors(rFColors);
+    if rARow.oAdd <> nil then
+        rARow.oAdd.SetColors(rFColors);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.SkinChange
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Applicare subito i colori della skin scelta alla finestra di Setup.
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.SkinChange(oSender: TObject);
+begin
+    if not bFLoading then
+        ApplyColors;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.LangChange
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Cambiare la lingua dell'interfaccia dalla pagina Generale.
+//** Data Ultima Modifica: 14/12/2026
+//***********************************************************************************************************
+//** Funzionamento: come in HoloInput raccoglie tutti i valori del setup
+//** nella configurazione di lavoro (lingua compresa) e chiude con mrRetry: la
+//** finestra principale carica la nuova lingua e riapre il setup, che mostra
+//** i testi tradotti senza perdere le modifiche non ancora salvate.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.LangChange(oSender: TObject);
+begin
+    if bFLoading or (oFLang.ItemIndex < 0) then
+        Exit;
+    ReadValues;
+    ModalResult := mrRetry;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnDefaultsClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Riportare aspetto, disposizione ed elenco dei widget ai valori di fabbrica (da
+//**        confermare con Salva).
+//** Data Ultima Modifica: 05/12/2026
+//***********************************************************************************************************
+//** Funzionamento: la configurazione del gioco (fatta / cartella / porta /
+//** passphrase) non viene toccata: resta quella attuale.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnDefaultsClick(oSender: TObject);
+var
+    bGameSetupDone: Boolean;
+    sGameFolder, sPassphrase: string;
+    iTelemetryPort: Integer;
+begin
+    ReadValues;
+    bGameSetupDone := oFConfig.bGameSetupDone;
+    sGameFolder := oFConfig.sGameFolder;
+    iTelemetryPort := oFConfig.iTelemetryPort;
+    sPassphrase := oFConfig.sTelemetryPassphrase;
+    oFConfig.SetDefaults;
+    oFConfig.bGameSetupDone := bGameSetupDone;
+    oFConfig.sGameFolder := sGameFolder;
+    oFConfig.iTelemetryPort := iTelemetryPort;
+    oFConfig.sTelemetryPassphrase := sPassphrase;
+    LoadValues;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnSaveClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Copiare i valori nella configurazione di lavoro e chiudere con mrOk (pulsante SALVA).
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnSaveClick(oSender: TObject);
+begin
+    ReadValues;
+    ModalResult := mrOk;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnCloseClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Chiudere il Setup senza applicare le modifiche (pulsante CHIUDI).
+//** Data Ultima Modifica: 27/11/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnCloseClick(oSender: TObject);
+begin
+    ModalResult := mrCancel;
+end;
+
+end.

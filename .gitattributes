@@ -1,0 +1,9 @@
+# HoloTelemetry - attributi git
+
+# file binari: mai convertiti
+*.res binary
+*.ico binary
+*.png binary
+
+# script di Windows: sempre con gli a capo di Windows
+*.bat text eol=crlf

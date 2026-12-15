@@ -1,0 +1,11 @@
+/* Risorse incorporate nell'eseguibile (RCDATA).
+   Il file HoloObj.res (gia' compilato, collegato da HoloTelemetry.dpr) si
+   rigenera con TOOLS\build_res.bat (brcc32 di RAD Studio) oppure con
+   TOOLS\build_res.py (Python) dopo aver cambiato i file elencati qui.
+   Le lingue: un file con lo stesso nome nella cartella LANG accanto
+   all'eseguibile ha la precedenza su quello incorporato (vedi Holo.Lang).
+   L'avatar dell'autore (pagina Info del Setup, Holo.About) non e'
+   sostituibile con un file esterno. */
+LANG_ITALIANO    RCDATA "LANG\\italiano.ini"
+LANG_ENGLISH     RCDATA "LANG\\english.ini"
+AVATAR_PNG       RCDATA "ARTWORK\\avatar.png"

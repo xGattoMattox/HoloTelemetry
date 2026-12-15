@@ -1,0 +1,51 @@
+# HoloTelemetry - file da non versionare (Delphi / RAD Studio)
+
+# --- risultati della compilazione ---
+*.dcu
+*.exe
+*.dll
+*.bpl
+*.dcp
+*.map
+*.drc
+*.rsm
+*.tds
+*.o
+Win32/
+Win64/
+Debug/
+Release/
+
+# --- file personali / temporanei dell'IDE ---
+__history/
+__recovery/
+*.local
+*.identcache
+*.projdata
+*.stat
+*.dsk
+*.~*
+*.tvsconfig
+ModelSupport_*/
+
+# --- configurazione personale dell'utente (creata accanto all'exe) ---
+HoloTelemetry.ini
+HoloTelemetry.campi.ini
+
+# --- strumenti Python ---
+__pycache__/
+*.pyc
+
+# --- file di lavoro e anteprime ---
+TESTOUTPUT/
+
+# --- release: script personale e zip creati (si pubblicano su GitHub > Releases) ---
+TOOLS/make_release.bat
+RELEASE/
+_lin.rc
+
+# --- script personale per aggiornare il repository ---
+updaterepository.bat
+
+# --- sagome delle navi ricavate dai file del gioco: non si pubblicano ---
+sagome.txt

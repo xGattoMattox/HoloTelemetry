@@ -35,14 +35,16 @@ While the telemetry is not available you can still try every widget with simulat
   | Event log | Spawn, death, downed, respawn, boarding, contract and objective events, armistice zone and CrimeStat changes, aUEC balance (can be hidden for streaming) |
   | Quantum travel | Destination, drive state, spool and calibration, time to arrival, distance and trip progress |
   | Contract | Tracked contract, giver, current objective, objectives completed, time left |
-  | Performance | Client and server FPS, frame times, ping, packet loss, video memory, lost telemetry packets, FPS graph (only when the game sends its debug information) |
+  | Performance | Client and server FPS, frame times, ping, packet loss, video memory, lost telemetry packets, FPS graph (needs the `displayinfo` line in `user.cfg`, which the game setup adds — see below) |
 
 - **Single or multiple MFDs**: an MFD shows one widget, or several pages that you change with the buttons on its bottom frame.
+- **Square or rectangular MFDs**: a single MFD can be *rectangular*, twice as wide, with two screens side by side that show two widgets at the same time.
+- **Widget configurations**: save the list of MFDs and the layout with a name and load it again whenever you want, so you can switch between different setups.
 - **Visibility per MFD**: *Always visible* (dimmed with an explanation when there is no data, e.g. *NO SHIP — SIT AT THE CONTROLS TO ACTIVATE*) or *Visible with data*. When the game menu is open the MFDs dim with *GAME MENU*.
 - **Four widget styles**: *Panel*, *MFD* (raised metal frame with buttons), *MFD – Milled metal* (bevelled frame with screws) and *MFD – Military armored* (chamfered armoured body, a grip on the side facing the centre of the screen, rivets, hazard stripes and rubber buttons).
 - **10 skins** inspired by the *Star Citizen* manufacturers (RSI, Origin, Drake, Anvil, Aegis, MISC, Crusader, ARGO, CNOU, Tumbril), plus an **automatic skin** that takes the colours of the manufacturer of the ship you are seated in.
 - **Layouts**: horizontal (bottom or top), vertical (left or right), **Cockpit** (two blocks on the sides of the screen, the default) or **custom**: unlock the layout and drag and resize the MFDs freely, with green alignment guides and magnetic edges, as in HoloInput. Resizing an MFD scales everything inside it.
-- **Click-through overlay**: when locked, the overlay never takes the focus from the game.
+- **Click-through overlay**: when locked, the overlay never takes the focus from the game and leaves the taskbar: only an icon stays in the notification area, and a double-click on it unlocks the layout.
 - **First-start setup of the game**: HoloTelemetry finds Star Citizen on your drives and offers to add to `user.cfg` the lines that turn the telemetry on (see below).
 - **Localization**: Italian and English are included; every text can be translated with a simple `.ini` file.
 - **Automatic updates**, as in HoloInput: at startup HoloTelemetry checks the official releases on GitHub; when a new version is out it asks you, downloads it with a progress bar, verifies its SHA-256 and restarts updated.
@@ -60,7 +62,7 @@ While the telemetry is not available you can still try every widget with simulat
 2. Extract it to a folder **where you have write permission**, such as `Documents\HoloTelemetry`. Avoid `Program Files`: HoloTelemetry saves its settings in `HoloTelemetry.ini` next to the executable.
 3. Run `HoloTelemetry.exe`. On the first launch you accept the legal notice and choose language and skin; then HoloTelemetry looks for the game (see below).
 
-Nothing is installed in the system and there is no registry entry. To uninstall, delete the folder (and, if you want, the three lines added to the game's `user.cfg`).
+Nothing is installed in the system and there is no registry entry. To uninstall, delete the folder (and, if you want, the lines added to the game's `user.cfg`).
 
 ### Windows security warnings
 
@@ -73,7 +75,7 @@ Nothing is installed in the system and there is no registry entry. To uninstall,
 
 ### Updates
 
-At startup HoloTelemetry checks whether a newer version has been published on the [Releases](https://github.com/xGattoMattox/HoloTelemetry/releases) page. If there is one, it asks you first, showing **what's new** (the matching sections of `CHANGELOG.md`): choose **Update** to download it (with a progress bar), or **Later**. The download is checked against the release's SHA-256 file; then HoloTelemetry replaces its executable and restarts on the new version. Your settings (`HoloTelemetry.ini`) and your `sagome.txt` are kept.
+At startup HoloTelemetry checks whether a newer version has been published on the [Releases](https://github.com/xGattoMattox/HoloTelemetry/releases) page. If there is one, it asks you first, showing **what's new** (the matching sections of `CHANGELOG.md`): choose **Update** to download it (with a progress bar), or **Later**. The download is checked against the release's SHA-256 file; then HoloTelemetry replaces its executable and restarts on the new version. Your settings (`HoloTelemetry.ini`), your widget configurations (`Configurazioni` folder) and your `sagome.txt` are kept.
 
 - *Setup → Info* has a **Check for updates** button and a **Check at startup** box to turn the automatic check off (key `ControllaAggiornamenti` in `[Generale]`, on by default).
 - The check never interrupts you while the Setup or the game setup window is open: it asks again at the next start.
@@ -82,15 +84,18 @@ At startup HoloTelemetry checks whether a newer version has been published on th
 
 ## Enabling the game telemetry
 
-The telemetry is turned on by three lines in the `user.cfg` file of the game channel you play (for example `...\StarCitizen\LIVE\user.cfg` or `...\StarCitizen\PTU\user.cfg`):
+The telemetry is turned on by four lines in the `user.cfg` file of the game channel you play (for example `...\StarCitizen\LIVE\user.cfg` or `...\StarCitizen\PTU\user.cfg`):
 
 ```
 grpc.client.server.enabled = 1
 grpc.client.server.port = 2942
 server.game.telemetry.enabled = 1
+server.game.telemetry.debug.displayinfo = 1
 ```
 
-At the first start (or with the **Game** button of the command bar) HoloTelemetry looks for Star Citizen in the usual locations of every fixed drive, shows the version of each channel it finds and asks before adding the lines that are missing. It never changes anything else in the file, it saves a copy first (`user.cfg.holotelemetry.bak`, created once) and it never adds `grpc.client.server.external`: the server stays reachable only from your own PC. If the game is running when the lines are added, restart it.
+The last line adds the performance and network statistics (FPS, frame and thread times, video memory, ping, packet loss, server performance), refreshed once a second: without it the **Performance** MFD stays empty. In the game it is also the debug-info option of the *Game telemetry* options.
+
+At the first start (or with the **Game** button of the command bar) HoloTelemetry looks for Star Citizen in the usual locations of every fixed drive, shows the version of each channel it finds and asks before adding the lines that are missing. When a new version of HoloTelemetry needs more lines, it offers this check once more at the next start. It never changes anything else in the file, it saves a copy first (`user.cfg.holotelemetry.bak`, created once) and it never adds `grpc.client.server.external`: the server stays reachable only from your own PC. If the game is running when the lines are added, restart it.
 
 If Windows does not allow writing in the game folder (for example under `Program Files`), HoloTelemetry asks whether you want to give your user permission to change **only `user.cfg`**: Windows then asks for administrator confirmation. HoloTelemetry itself is never run as administrator.
 
@@ -101,10 +106,10 @@ The game can protect the telemetry with a passphrase. In the game open *Options*
 ## Using HoloTelemetry
 
 - **Command bar** (bottom centre of the chosen display): *Setup*, *Game* (telemetry setup of the game), *Lock / Unlock layout*, *Exit*, and the connection status (*TELEMETRY ACTIVE · n PKT/S*, *WAITING FOR TELEMETRY DATA*, *WRONG PASSPHRASE*, …).
-- **Lock / unlock**: **Ctrl+Alt+F8** (global hotkey) or the command bar. Unlocked, you can drag and resize the MFDs; dragging one switches the layout to *Custom*. Widgets that touch move together; hold **Ctrl** while dragging to detach one.
+- **Lock / unlock**: *Lock layout* on the command bar locks it: the bar disappears and HoloTelemetry leaves the taskbar (and Alt+Tab) and shrinks to an **icon in the notification area** (next to the clock), whose tooltip shows the telemetry status; **double-click the icon** to unlock. **Ctrl+Alt+F8** (global hotkey) works both ways. Unlocked, you can drag and resize the MFDs; dragging one switches the layout to *Custom*. Widgets that touch move together; hold **Ctrl** while dragging to detach one.
 - **Setup**:
   - *General*: skin and automatic skin, opacity, layout, margin, spacing, display, always on top, start locked, animations, aUEC balance, widget style, language.
-  - *Widgets*: the list of MFDs — single or multiple, the widget or pages of each, visibility, width and height (0 = automatic), order.
+  - *Widgets*: the list of MFDs — single or multiple, format of a single MFD (square or rectangular, with the left and right widget), the widget or pages of each, visibility, width and height (0 = automatic), order. Under *Widget configurations* you can **save** the current list with a name (a `.ini` file in the `Configurazioni` folder next to the exe, with the MFDs, their settings, their screen positions and the layout), **load** a saved one or **clear** the list; Load and Clear are applied with *Save*.
   - *Telemetry*: port (default 2942), passphrase, game folder (empty = automatic search).
   - *Info*: author, version, license, unofficial fan project notice, links to the project page and to the official Star Citizen website, **Check for updates** button and **Check at startup** box.
   - *Default* restores look, arrangement and the default list of MFDs; the game settings are kept.
@@ -119,6 +124,7 @@ The game can protect the telemetry with a passphrase. In the game open *Options*
 ## Settings files
 
 - `HoloTelemetry.ini` (next to the exe): every setting and the list of MFDs. It is written when you save the Setup, lock the layout or exit.
+- `Configurazioni\<name>.ini` (next to the exe): the widget configurations saved in *Setup → Widgets*.
 - `HoloTelemetry.campi.ini` (optional): overrides the field numbers of the telemetry messages, section `[Campi]`, one line per field (for example `InSpeed=1`), in case a future game build renumbers them. Not needed normally.
 - `LANG\<language>.ini` (optional): a translation that takes precedence over the built-in one.
 
@@ -177,7 +183,7 @@ For developers: `python TOOLS/lang_extract.py` regenerates `LANG/italiano.ini` f
 | `HoloTelemetry.dpr` | Program; widgets and skins register themselves in their `initialization` section, so adding a unit here is enough |
 | `Holo.Main` | Overlay window, command bar, layouts, first start, Setup |
 | `Holo.Setup`, `Holo.Dialog`, `Holo.UI` | Setup window, dialogs, shared UI controls and display helpers |
-| `Holo.Config` | Settings and `HoloTelemetry.ini` |
+| `Holo.Config` | Settings, `HoloTelemetry.ini` and widget configurations |
 | `Holo.Grpc`, `Holo.Proto`, `Holo.Telemetry` | Hand-written HTTP/2 + gRPC client for `127.0.0.1`, protobuf reader, telemetry model and decoder |
 | `Holo.GameSetup` | Search for the game channels and `user.cfg` setup |
 | `Holo.Widget` | Widget base class, MFD frame (styles, pages, dimming, alarm flash), drag / resize / magnetic edges |

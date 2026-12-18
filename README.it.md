@@ -37,14 +37,16 @@ Finché la telemetria non è disponibile puoi comunque provare tutti i widget co
   | Registro eventi | Spawn, morte, a terra ferito, respawn, salita a bordo, contratto e obiettivi, entrata e uscita dall'armistizio, cambi del crime stat, saldo aUEC (nascondibile per le dirette) |
   | Viaggio quantico | Destinazione, stato del motore, carica e calibrazione, tempo all'arrivo, distanza e avanzamento del tragitto |
   | Contratto | Contratto tracciato, committente, obiettivo corrente, obiettivi completati, tempo rimasto |
-  | Prestazioni | FPS del client e del server, tempi di frame, ping, pacchetti persi, memoria video, pacchetti della telemetria persi, grafico degli FPS (solo quando il gioco invia le informazioni di debug) |
+  | Prestazioni | FPS del client e del server, tempi di frame, ping, pacchetti persi, memoria video, pacchetti della telemetria persi, grafico degli FPS (serve la riga `displayinfo` in `user.cfg`, che la configurazione del gioco aggiunge — vedi sotto) |
 
 - **MFD singoli o multipli**: un MFD mostra un widget, oppure più pagine che si cambiano con i tasti sulla cornice in basso.
+- **MFD quadrati o rettangolari**: un MFD singolo può essere *rettangolare*, largo il doppio, con due schermi affiancati che mostrano due widget insieme.
+- **Configurazioni dei widget**: salvi l'elenco degli MFD e il layout con un nome e li ricarichi quando vuoi, così passi da una disposizione all'altra.
 - **Visibilità per MFD**: *Sempre visibile* (attenuato con una spiegazione quando non ci sono dati, es. *NESSUNA NAVE — SIEDITI AI COMANDI PER ATTIVARE*) oppure *Visibile se ci sono dati*. Con il menu del gioco aperto gli MFD si attenuano con *MENU DI GIOCO*.
 - **Quattro stili dei widget**: *Pannello*, *MFD* (cornice di metallo in rilievo con i tasti), *MFD – Metallo fresato* (cornice smussata con le viti) e *MFD – Corazzato militare* (corpo corazzato ad angoli tagliati, maniglia sul lato rivolto verso il centro dello schermo, rivetti, strisce di pericolo e tasti in gomma).
 - **10 skin** ispirate ai costruttori di *Star Citizen* (RSI, Origin, Drake, Anvil, Aegis, MISC, Crusader, ARGO, CNOU, Tumbril) e una **skin automatica** che prende i colori del costruttore della nave su cui sei seduto.
 - **Layout**: orizzontale (in basso o in alto), verticale (a sinistra o a destra), **Cockpit** (due blocchi ai lati dello schermo, il predefinito) oppure **personalizzato**: sblocca il layout e sposta e ridimensiona gli MFD liberamente, con le guide verdi di allineamento e i bordi magnetici, come in HoloInput. Ridimensionando un MFD tutto il contenuto si scala.
-- **Overlay che lascia passare i click**: da bloccato non toglie mai il fuoco al gioco.
+- **Overlay che lascia passare i click**: da bloccato non toglie mai il fuoco al gioco ed esce dalla barra delle applicazioni: resta solo un'icona nell'area di notifica, e un doppio click sull'icona sblocca il layout.
 - **Configurazione del gioco al primo avvio**: HoloTelemetry cerca Star Citizen sui dischi e propone di aggiungere a `user.cfg` le righe che attivano la telemetria (vedi sotto).
 - **Lingue**: italiano e inglese inclusi; ogni scritta si può tradurre con un semplice file `.ini`.
 - **Aggiornamenti automatici**, come in HoloInput: all'avvio HoloTelemetry controlla le release ufficiali su GitHub; quando esce una nuova versione te lo chiede, la scarica con una barra di avanzamento, ne verifica lo SHA-256 e si riavvia aggiornato.
@@ -62,7 +64,7 @@ Finché la telemetria non è disponibile puoi comunque provare tutti i widget co
 2. Estrailo in una cartella **in cui puoi scrivere**, per esempio `Documenti\HoloTelemetry`. Evita `Programmi`: HoloTelemetry salva le impostazioni in `HoloTelemetry.ini` accanto all'eseguibile.
 3. Avvia `HoloTelemetry.exe`. Al primo avvio accetti l'avviso legale e scegli lingua e skin; poi HoloTelemetry cerca il gioco (vedi sotto).
 
-Non viene installato nulla nel sistema e non ci sono voci nel registro. Per disinstallare basta cancellare la cartella (e, se vuoi, le tre righe aggiunte al `user.cfg` del gioco).
+Non viene installato nulla nel sistema e non ci sono voci nel registro. Per disinstallare basta cancellare la cartella (e, se vuoi, le righe aggiunte al `user.cfg` del gioco).
 
 ### Avvisi di sicurezza di Windows
 
@@ -75,7 +77,7 @@ Non viene installato nulla nel sistema e non ci sono voci nel registro. Per disi
 
 ### Aggiornamenti
 
-All'avvio HoloTelemetry controlla se nella pagina [Releases](https://github.com/xGattoMattox/HoloTelemetry/releases) è stata pubblicata una versione più recente. Se c'è, prima te lo chiede mostrando le **novità** (le sezioni corrispondenti di `CHANGELOG.md`): scegli **Aggiorna** per scaricarla (con una barra di avanzamento) oppure **Più tardi**. Il download viene verificato con il file SHA-256 della release; poi HoloTelemetry sostituisce il proprio eseguibile e si riavvia con la nuova versione. Le tue impostazioni (`HoloTelemetry.ini`) e il tuo `sagome.txt` restano invariati.
+All'avvio HoloTelemetry controlla se nella pagina [Releases](https://github.com/xGattoMattox/HoloTelemetry/releases) è stata pubblicata una versione più recente. Se c'è, prima te lo chiede mostrando le **novità** (le sezioni corrispondenti di `CHANGELOG.md`): scegli **Aggiorna** per scaricarla (con una barra di avanzamento) oppure **Più tardi**. Il download viene verificato con il file SHA-256 della release; poi HoloTelemetry sostituisce il proprio eseguibile e si riavvia con la nuova versione. Le tue impostazioni (`HoloTelemetry.ini`), le tue configurazioni dei widget (cartella `Configurazioni`) e il tuo `sagome.txt` restano invariati.
 
 - *Setup → Info* ha il pulsante **Controlla aggiornamenti** e la casella **Controlla all'avvio** per disattivare il controllo automatico (chiave `ControllaAggiornamenti` in `[Generale]`, attiva di default).
 - Il controllo non ti interrompe mai mentre il Setup o la finestra di configurazione del gioco sono aperti: te lo richiede al prossimo avvio.
@@ -84,15 +86,18 @@ All'avvio HoloTelemetry controlla se nella pagina [Releases](https://github.com/
 
 ## Attivare la telemetria del gioco
 
-La telemetria si attiva con tre righe nel file `user.cfg` del canale del gioco che usi (per esempio `...\StarCitizen\LIVE\user.cfg` oppure `...\StarCitizen\PTU\user.cfg`):
+La telemetria si attiva con quattro righe nel file `user.cfg` del canale del gioco che usi (per esempio `...\StarCitizen\LIVE\user.cfg` oppure `...\StarCitizen\PTU\user.cfg`):
 
 ```
 grpc.client.server.enabled = 1
 grpc.client.server.port = 2942
 server.game.telemetry.enabled = 1
+server.game.telemetry.debug.displayinfo = 1
 ```
 
-Al primo avvio (o con il pulsante **Gioco** della barra comandi) HoloTelemetry cerca Star Citizen nei percorsi abituali di ogni disco fisso, mostra la versione di ogni canale trovato e chiede prima di aggiungere le righe che mancano. Non cambia nient'altro nel file, ne salva prima una copia (`user.cfg.holotelemetry.bak`, creata una sola volta) e non aggiunge mai `grpc.client.server.external`: il server resta raggiungibile solo dal tuo PC. Se il gioco è in esecuzione quando le righe vengono aggiunte, riavvialo.
+L'ultima riga aggiunge le statistiche di prestazioni e di rete (FPS, tempi del frame e dei thread, memoria video, ping, pacchetti persi, prestazioni del server), aggiornate una volta al secondo: senza di essa l'MFD **Prestazioni** resta vuoto. Nel gioco corrisponde anche all'opzione delle informazioni di debug tra le opzioni della *Telemetria di gioco*.
+
+Al primo avvio (o con il pulsante **Gioco** della barra comandi) HoloTelemetry cerca Star Citizen nei percorsi abituali di ogni disco fisso, mostra la versione di ogni canale trovato e chiede prima di aggiungere le righe che mancano. Quando una nuova versione di HoloTelemetry ha bisogno di altre righe, ripropone questo controllo una volta al successivo avvio. Non cambia nient'altro nel file, ne salva prima una copia (`user.cfg.holotelemetry.bak`, creata una sola volta) e non aggiunge mai `grpc.client.server.external`: il server resta raggiungibile solo dal tuo PC. Se il gioco è in esecuzione quando le righe vengono aggiunte, riavvialo.
 
 Se Windows non permette di scrivere nella cartella del gioco (per esempio sotto `Programmi`), HoloTelemetry chiede se vuoi dare al tuo utente il permesso di modificare **solo `user.cfg`**: Windows chiede allora la conferma da amministratore. HoloTelemetry non viene mai eseguito come amministratore.
 
@@ -103,10 +108,10 @@ Il gioco può proteggere la telemetria con una passphrase. Nel gioco apri *Opzio
 ## Uso
 
 - **Barra comandi** (in basso al centro dello schermo scelto): *Setup*, *Gioco* (configurazione della telemetria nel gioco), *Blocca / Sblocca layout*, *Esci* e lo stato della connessione (*TELEMETRIA ATTIVA · n PKT/S*, *IN ATTESA DATI TELEMETRICI*, *PASSPHRASE ERRATA*, …).
-- **Bloccare / sbloccare**: **Ctrl+Alt+F8** (tasto rapido globale) oppure la barra comandi. Da sbloccato puoi spostare e ridimensionare gli MFD; spostandone uno il layout diventa *Personalizzato*. Gli MFD che si toccano si spostano insieme; tieni premuto **Ctrl** mentre trascini per staccarne uno.
+- **Bloccare / sbloccare**: *Blocca layout* nella barra comandi blocca: la barra sparisce e HoloTelemetry esce dalla barra delle applicazioni (e da Alt+Tab) e si riduce a un'**icona nell'area di notifica** (accanto all'orologio), il cui suggerimento mostra lo stato della telemetria; per sbloccare **fai doppio click sull'icona**. **Ctrl+Alt+F8** (tasto rapido globale) funziona in entrambi i sensi. Da sbloccato puoi spostare e ridimensionare gli MFD; spostandone uno il layout diventa *Personalizzato*. Gli MFD che si toccano si spostano insieme; tieni premuto **Ctrl** mentre trascini per staccarne uno.
 - **Setup**:
   - *Generale*: skin e skin automatica, opacità, layout, margine, spaziatura, schermo, sempre in primo piano, avvio bloccato, animazioni, saldo aUEC, stile dei widget, lingua.
-  - *Widget*: l'elenco degli MFD — singolo o multiplo, il widget o le pagine di ognuno, visibilità, larghezza e altezza (0 = automatiche), ordine.
+  - *Widget*: l'elenco degli MFD — singolo o multiplo, formato di un MFD singolo (quadrato o rettangolare, con il widget di sinistra e di destra), il widget o le pagine di ognuno, visibilità, larghezza e altezza (0 = automatiche), ordine. In *Configurazioni dei widget* puoi **salvare** l'elenco attuale con un nome (un file `.ini` nella cartella `Configurazioni` accanto all'exe, con gli MFD, le loro impostazioni, le posizioni sullo schermo e il layout), **caricare** una configurazione salvata o **azzerare** l'elenco; Carica e Azzera si applicano con *Salva*.
   - *Telemetria*: porta (predefinita 2942), passphrase, cartella del gioco (vuota = ricerca automatica).
   - *Info*: autore, versione, licenza, avviso di progetto di fan non ufficiale, link alla pagina del progetto e al sito ufficiale di Star Citizen, pulsante **Controlla aggiornamenti** e casella **Controlla all'avvio**.
   - *Default* ripristina aspetto, disposizione ed elenco predefinito degli MFD; la configurazione del gioco resta.
@@ -121,6 +126,7 @@ Il gioco può proteggere la telemetria con una passphrase. Nel gioco apri *Opzio
 ## File delle impostazioni
 
 - `HoloTelemetry.ini` (accanto all'exe): tutte le impostazioni e l'elenco degli MFD. Viene scritto salvando il Setup, bloccando il layout o uscendo.
+- `Configurazioni\<nome>.ini` (accanto all'exe): le configurazioni dei widget salvate in *Setup → Widget*.
 - `HoloTelemetry.campi.ini` (facoltativo): corregge i numeri dei campi dei messaggi della telemetria, sezione `[Campi]`, una riga per campo (es. `InSpeed=1`), nel caso una futura build del gioco li rinumeri. Di norma non serve.
 - `LANG\<lingua>.ini` (facoltativo): una traduzione che ha la precedenza su quella incorporata.
 
@@ -179,7 +185,7 @@ Per gli sviluppatori: `python TOOLS/lang_extract.py` rigenera `LANG/italiano.ini
 | `HoloTelemetry.dpr` | Programma; widget e skin si registrano da soli nella sezione `initialization`, quindi basta aggiungere qui la unit |
 | `Holo.Main` | Finestra dell'overlay, barra comandi, layout, primo avvio, Setup |
 | `Holo.Setup`, `Holo.Dialog`, `Holo.UI` | Finestra di Setup, finestre di dialogo, controlli comuni e schermi |
-| `Holo.Config` | Impostazioni e `HoloTelemetry.ini` |
+| `Holo.Config` | Impostazioni, `HoloTelemetry.ini` e configurazioni dei widget |
 | `Holo.Grpc`, `Holo.Proto`, `Holo.Telemetry` | Client HTTP/2 + gRPC scritto a mano per `127.0.0.1`, lettore protobuf, modello e decodifica della telemetria |
 | `Holo.GameSetup` | Ricerca dei canali del gioco e configurazione di `user.cfg` |
 | `Holo.Widget` | Classe base dei widget, cornice degli MFD (stili, pagine, attenuazione, lampeggio d'allarme), spostamento / ridimensionamento / bordi magnetici |

@@ -3,7 +3,7 @@
 //** Autore: Citizen GattoMatto
 //** Nome unit: Holo.Config
 //** Scopo: Configurazione di HoloTelemetry e persistenza nel file .ini.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: il file si chiama come l'eseguibile (HoloTelemetry.ini) e si
 //** trova nella stessa cartella; viene letto all'avvio se esiste.
@@ -17,6 +17,18 @@
 //** la cornice dello stile scelto), la posizione sul desktop (usata dal
 //** layout Personalizzato, che si attiva da solo quando si trascina un MFD)
 //** e la pagina mostrata.
+//** Configurazioni dei widget (Setup, pagina Widget): l'elenco degli MFD si
+//** puo' salvare con un nome in un file a parte, nella cartella
+//** WIDGET_SET_FOLDER accanto all'eseguibile (<nome>.ini): contiene solo la
+//** sezione [Configurazione] (nome e layout, che serve per le posizioni del
+//** layout Personalizzato) e le sezioni [MFD.N] come nel file principale
+//** (pagine, formato, visibilita', dimensioni, posizione sullo schermo e
+//** pagina mostrata). Caricandolo l'elenco e il layout vengono sostituiti.
+//** Formato di un MFD singolo (chiave Formato): "Quadrato" e' l'MFD classico
+//** con un widget; "Rettangolare" e' l'MFD doppio, largo il doppio, con due
+//** widget affiancati e visibili insieme (la prima pagina a sinistra, la
+//** seconda a destra). Un MFD rettangolare ha sempre esattamente due pagine:
+//** con un numero diverso viene letto come quadrato.
 //** Nel file ogni MFD ha la sua sezione [MFD.1], [MFD.2], ... con le pagine
 //** separate da virgole (Pagine=pil.vitali,volo.strumenti): al salvataggio
 //** le sezioni vecchie vengono cancellate e riscritte, cosi' un MFD tolto
@@ -24,7 +36,8 @@
 //** vengono lette come MFD singoli (una pagina ciascuno) se non ci sono
 //** sezioni [MFD.N]; al primo salvataggio diventano [MFD.N].
 //** La sezione [Gioco] ricorda se la configurazione del gioco del primo
-//** avvio e' gia' stata fatta, la cartella scelta a mano, la porta della
+//** avvio e' gia' stata fatta (e in quale versione, GAME_SETUP_VERSION: se
+//** e' precedente viene riproposta), la cartella scelta a mano, la porta della
 //** telemetria e la passphrase che il gioco chiede alle app per collegarsi
 //** (opzioni del gioco, "Passphrase telemetria di gioco"; vuota = nessuna).
 //** La passphrase e' scritta cifrata con DPAPI di Windows ("dpapi:" + Base64,
@@ -81,6 +94,7 @@ type
         iW, iH: Integer;                    // dimensioni sullo schermo (0 = automatiche)
         iX, iY: Integer;                    // posizione sul desktop (layout Personalizzato)
         iPage: Integer;                     // pagina mostrata (MFD multiplo)
+        bDouble: Boolean;                   // formato rettangolare: le due pagine affiancate (MFD doppio)
     end;
 
 const
@@ -92,12 +106,19 @@ const
         'Personalizzato');
     VisibilityCaption: array[TWidgetVisibility] of string = ('Sempre visibile', 'Visibile se ci sono dati');
     VisibilityIniText: array[TWidgetVisibility] of string = ('Sempre', 'ConDati');
+    /// formato dell'MFD nel .ini (chiave Formato): False = quadrato, True = rettangolare (doppio)
+    FormatIniText: array[Boolean] of string = ('Quadrato', 'Rettangolare');
     WidgetStyleIniText: array[TWidgetStyle] of string = ('Pannello', 'MFD', 'MFDFresato',
         'MFDCorazzato');
 
     /// versione dell'avviso legale del primo avvio (Holo.Disclaimer): aumentandola, chi aveva accettato
     /// una versione precedente lo rivede al prossimo avvio
     DISCLAIMER_VERSION = 1;
+
+    /// versione della configurazione del gioco (righe di user.cfg, Holo.GameSetup): aumentandola quando
+    /// servono righe nuove, chi l'aveva gia' fatta se la vede riproporre al prossimo avvio
+    /// (2 = dati delle prestazioni, server.game.telemetry.debug.displayinfo)
+    GAME_SETUP_VERSION = 2;
 
     /// limiti delle dimensioni di un MFD (pixel)
     MFD_SIZE_MIN = 140;
@@ -111,8 +132,16 @@ const
     /// opzione da riga di comando: esegue la procedura del primo avvio
     OPT_FIRST_BOOT = 'FirstBoot';
 
+    /// cartella (accanto all'eseguibile) delle configurazioni dei widget salvate con un nome
+    WIDGET_SET_FOLDER = 'Configurazioni';
+    /// lunghezza massima del nome di una configurazione dei widget
+    MAX_WIDGET_SET_NAME = 60;
+
 type
     TAppConfig = class
+    private
+        procedure ReadMfdSections(oAIni: TMemIniFile);
+        procedure WriteMfdSections(oAIni: TMemIniFile);
     public
         eLayout: TLayoutMode;
         sSkinId: string;
@@ -148,6 +177,11 @@ type
             iAH: Integer = 0): Integer;
         /// Toglie l'MFD in posizione iAIndex.
         procedure RemoveMfd(iAIndex: Integer);
+        /// Salva in sAFileName solo l'elenco degli MFD e il layout, come configurazione dei widget sAName.
+        procedure SaveWidgetSet(const sAFileName, sAName: string);
+        /// Sostituisce l'elenco degli MFD e il layout con quelli della configurazione dei widget
+        /// sAFileName; False (e sAError) se il file non si legge.
+        function bLoadWidgetSet(const sAFileName: string; out sAError: string): Boolean;
     end;
 
 function sFloatToIni(dAValue: Single): string;
@@ -158,11 +192,19 @@ function sVisibilityText(eAVisibility: TWidgetVisibility): string;
 function bCmdLineOption(const sAName: string): Boolean;
 /// Dimensione valida di un MFD: 0 resta 0 (automatica), le altre tra MFD_SIZE_MIN e MFD_SIZE_MAX.
 function iMfdSize(iAValue: Integer): Integer;
+/// Cartella delle configurazioni dei widget salvate (con il separatore finale).
+function sWidgetSetFolder: string;
+/// Nome di configurazione ripulito: senza caratteri non ammessi nei nomi dei file ('' = non valido).
+function sCleanWidgetSetName(const sAName: string): string;
+/// File della configurazione dei widget sAName (gia' ripulito con sCleanWidgetSetName).
+function sWidgetSetFileName(const sAName: string): string;
+/// Nomi delle configurazioni dei widget salvate, in ordine alfabetico.
+function aWidgetSetNames: TArray<string>;
 
 implementation
 
 uses
-    Winapi.Windows, System.StrUtils, System.NetEncoding, Holo.Lang, Holo.Telemetry;
+    Winapi.Windows, System.StrUtils, System.NetEncoding, System.Character, Holo.Lang, Holo.Telemetry;
 
 const
     DefLayout = lmCockpit;
@@ -172,6 +214,8 @@ const
     MFD_SECTION = 'MFD.';
     /// sezioni dei widget delle versioni precedenti (lette come MFD singoli)
     OLD_WIDGET_SECTION = 'Widget.';
+    /// sezione di una configurazione dei widget salvata (nome, layout, numero di MFD)
+    WIDGET_SET_SECTION = 'Configurazione';
     /// prefisso dei testi cifrati con DPAPI nel .ini e dati aggiuntivi della cifratura
     PROTECTED_PREFIX = 'dpapi:';
     PROTECT_ENTROPY: AnsiString = 'HoloTelemetry.Passphrase';
@@ -420,6 +464,116 @@ begin
         Result := EnsureRange(iAValue, MFD_SIZE_MIN, MFD_SIZE_MAX);
 end;
 
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: sWidgetSetFolder
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: Result: string
+//** Scopo: Cartella delle configurazioni dei widget salvate (con il separatore finale).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: WIDGET_SET_FOLDER accanto all'eseguibile, come il file
+//** .ini principale; la crea chi salva (SaveWidgetSet).
+//***********************************************************************************************************
+//***********************************************************************************************************
+function sWidgetSetFolder: string;
+begin
+    Result := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)) + WIDGET_SET_FOLDER);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: sCleanWidgetSetName
+//** Parametri di ingresso: sAName: string
+//** Parametri di uscita: Result: string
+//** Scopo: Ripulire il nome di una configurazione dei widget perche' sia un nome di file valido.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: tiene lettere (anche accentate), cifre, spazi e i segni
+//** - _ ( ) . ; gli altri caratteri (\ / : * ? " < > | e i caratteri di
+//** controllo) diventano _. Toglie spazi e punti all'inizio e alla fine e
+//** taglia a MAX_WIDGET_SET_NAME caratteri; un nome vuoto resta vuoto (non
+//** valido).
+//***********************************************************************************************************
+//***********************************************************************************************************
+function sCleanWidgetSetName(const sAName: string): string;
+var
+    iChar: Integer;
+    cChar: Char;
+begin
+    Result := '';
+    for iChar := 1 to Length(sAName) do
+    begin
+        cChar := sAName[iChar];
+        if cChar.IsLetterOrDigit or CharInSet(cChar, [' ', '-', '_', '(', ')', '.']) then
+            Result := Result + cChar
+        else
+            Result := Result + '_';
+    end;
+    Result := Copy(Trim(Result), 1, MAX_WIDGET_SET_NAME);
+    while (Result <> '') and CharInSet(Result[1], ['.', ' ']) do
+        Delete(Result, 1, 1);
+    while (Result <> '') and CharInSet(Result[Length(Result)], ['.', ' ']) do
+        Delete(Result, Length(Result), 1);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: sWidgetSetFileName
+//** Parametri di ingresso: sAName: string
+//** Parametri di uscita: Result: string
+//** Scopo: File della configurazione dei widget con il nome indicato.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function sWidgetSetFileName(const sAName: string): string;
+begin
+    Result := sWidgetSetFolder + sAName + '.ini';
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: aWidgetSetNames
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: Result: TArray<string>
+//** Scopo: Nomi delle configurazioni dei widget salvate, in ordine alfabetico.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: i file *.ini della cartella (sWidgetSetFolder), senza
+//** estensione; cartella assente = nessuna configurazione.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function aWidgetSetNames: TArray<string>;
+var
+    oNames: TStringList;
+    rSearch: TSearchRec;
+begin
+    Result := nil;
+    oNames := TStringList.Create;
+    try
+        oNames.Sorted := True;
+        oNames.CaseSensitive := False;
+        oNames.Duplicates := dupIgnore;
+        if FindFirst(sWidgetSetFolder + '*.ini', faAnyFile, rSearch) = 0 then
+        try
+            repeat
+                if (rSearch.Attr and faDirectory) = 0 then
+                    oNames.Add(ChangeFileExt(rSearch.Name, ''));
+            until FindNext(rSearch) <> 0;
+        finally
+            // System.SysUtils: Winapi.Windows (nella uses) ha un FindClose che vuole un handle
+            System.SysUtils.FindClose(rSearch);
+        end;
+        Result := oNames.ToStringArray;
+    finally
+        oNames.Free;
+    end;
+end;
+
 //** TAppConfig *********************************************************************************************
 
 //***********************************************************************************************************
@@ -642,7 +796,7 @@ end;
 //** Parametri di ingresso: sAFileName: string
 //** Parametri di uscita: nessuno
 //** Scopo: Leggere la configurazione dal file .ini.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: ogni chiave mancante mantiene il valore attuale (default),
 //** cosi' un .ini parziale resta valido. L'elenco degli MFD viene sostituito
@@ -662,7 +816,7 @@ var
     sSection, sText: string;
     eMode: TLayoutMode;
     eStyle: TWidgetStyle;
-    iSection, iMfd: Integer;
+    iSection: Integer;
 
     //***********************************************************************************************************
     //***********************************************************************************************************
@@ -714,32 +868,16 @@ begin
             sLanguage := DEF_LANGUAGE;
 
         sSection := 'Gioco';
-        bGameSetupDone := oIni.ReadBool(sSection, 'ConfigurazioneFatta', bGameSetupDone);
+        // una configurazione fatta con una versione precedente (righe di user.cfg mancanti) va riproposta
+        bGameSetupDone := oIni.ReadBool(sSection, 'ConfigurazioneFatta', bGameSetupDone) and
+            (oIni.ReadInteger(sSection, 'ConfigurazioneVersione', 1) >= GAME_SETUP_VERSION);
         sGameFolder := Trim(oIni.ReadString(sSection, 'Cartella', sGameFolder));
         iTelemetryPort := EnsureRange(oIni.ReadInteger(sSection, 'Porta', iTelemetryPort), 1024, 65535);
         sTelemetryPassphrase := sUnprotectText(oIni.ReadString(sSection, 'Passphrase', ''));
 
         // NumeroMFD c'e' da questa versione: con 0 l'elenco e' vuoto per scelta (tutti gli MFD tolti)
         if oIni.SectionExists(MFD_SECTION + '1') or oIni.ValueExists('Generale', 'NumeroMFD') then
-        begin
-            aMfds := nil;
-            iSection := 1;
-            while (iSection <= MAX_MFDS) and oIni.SectionExists(MFD_SECTION + IntToStr(iSection)) do
-            begin
-                sSection := MFD_SECTION + IntToStr(iSection);
-                iMfd := iAddMfd(SplitString(oIni.ReadString(sSection, 'Pagine', ''), ','),
-                    eReadVisibility(sSection), oIni.ReadInteger(sSection, 'Larghezza', 0),
-                    oIni.ReadInteger(sSection, 'Altezza', 0));
-                if iMfd >= 0 then
-                begin
-                    aMfds[iMfd].iX := oIni.ReadInteger(sSection, 'X', 0);
-                    aMfds[iMfd].iY := oIni.ReadInteger(sSection, 'Y', 0);
-                    aMfds[iMfd].iPage := EnsureRange(oIni.ReadInteger(sSection, 'Pagina', 0), 0,
-                        High(aMfds[iMfd].aPages));
-                end;
-                Inc(iSection);
-            end;
-        end
+            ReadMfdSections(oIni)
         else if oIni.SectionExists(OLD_WIDGET_SECTION + '1') then
         begin
             aMfds := nil;
@@ -766,7 +904,7 @@ end;
 //** Parametri di ingresso: sAFileName: string
 //** Parametri di uscita: nessuno
 //** Scopo: Salvare la configurazione nel file .ini (UTF-8).
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: scrive in [Generale] anche NumeroMFD (quanti MFD ci sono,
 //** 0 compreso); cancella tutte le sezioni [MFD.N] presenti (e le
@@ -779,7 +917,6 @@ var
     oIni: TMemIniFile;
     oSections: TStringList;
     sSection: string;
-    iMfd: Integer;
 begin
     oIni := TMemIniFile.Create(sAFileName, TEncoding.UTF8);
     oSections := TStringList.Create;
@@ -806,31 +943,209 @@ begin
 
         sSection := 'Gioco';
         oIni.WriteBool(sSection, 'ConfigurazioneFatta', bGameSetupDone);
+        if bGameSetupDone then
+            oIni.WriteInteger(sSection, 'ConfigurazioneVersione', GAME_SETUP_VERSION);
         oIni.WriteString(sSection, 'Cartella', sGameFolder);
         oIni.WriteInteger(sSection, 'Porta', iTelemetryPort);
         oIni.WriteString(sSection, 'Passphrase', sProtectText(sTelemetryPassphrase));
 
         oIni.ReadSections(oSections);
         for sSection in oSections do
-            if StartsText(MFD_SECTION, sSection) or StartsText(OLD_WIDGET_SECTION, sSection) then
+            if StartsText(OLD_WIDGET_SECTION, sSection) then
                 oIni.EraseSection(sSection);
-        for iMfd := 0 to High(aMfds) do
-        begin
-            sSection := MFD_SECTION + IntToStr(iMfd + 1);
-            oIni.WriteString(sSection, 'Pagine', string.Join(',', aMfds[iMfd].aPages));
-            oIni.WriteString(sSection, 'Visibilita', VisibilityIniText[aMfds[iMfd].eVisibility]);
-            oIni.WriteInteger(sSection, 'Larghezza', aMfds[iMfd].iW);
-            oIni.WriteInteger(sSection, 'Altezza', aMfds[iMfd].iH);
-            oIni.WriteInteger(sSection, 'X', aMfds[iMfd].iX);
-            oIni.WriteInteger(sSection, 'Y', aMfds[iMfd].iY);
-            oIni.WriteInteger(sSection, 'Pagina', aMfds[iMfd].iPage);
-        end;
+        WriteMfdSections(oIni);
         oIni.UpdateFile;
     finally
         oSections.Free;
         oIni.Free;
     end;
 end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TAppConfig.ReadMfdSections
+//** Parametri di ingresso: oAIni: TMemIniFile
+//** Parametri di uscita: nessuno
+//** Scopo: Leggere l'elenco degli MFD dalle sezioni [MFD.1], [MFD.2], ... di un file .ini.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: sostituisce l'elenco con le sezioni [MFD.N] fino alla
+//** prima mancante (al massimo MAX_MFDS). Per ognuna: pagine (iAddMfd:
+//** quelle vuote vengono ignorate, una sezione senza pagine non aggiunge
+//** nulla), visibilita' (Sempre se mancante o sconosciuta), dimensioni,
+//** posizione, pagina mostrata e formato (rettangolare solo con due pagine,
+//** e allora la pagina mostrata e' la prima). Usata dal file principale
+//** (LoadFromFile) e dalle configurazioni dei widget (bLoadWidgetSet).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TAppConfig.ReadMfdSections(oAIni: TMemIniFile);
+var
+    sSection: string;
+    iSection, iMfd: Integer;
+    eVisibility: TWidgetVisibility;
+begin
+    aMfds := nil;
+    iSection := 1;
+    while (iSection <= MAX_MFDS) and oAIni.SectionExists(MFD_SECTION + IntToStr(iSection)) do
+    begin
+        sSection := MFD_SECTION + IntToStr(iSection);
+        eVisibility := wvAlways;
+        if SameText(oAIni.ReadString(sSection, 'Visibilita', ''), VisibilityIniText[wvWithData]) then
+            eVisibility := wvWithData;
+        iMfd := iAddMfd(SplitString(oAIni.ReadString(sSection, 'Pagine', ''), ','), eVisibility,
+            oAIni.ReadInteger(sSection, 'Larghezza', 0), oAIni.ReadInteger(sSection, 'Altezza', 0));
+        if iMfd >= 0 then
+        begin
+            aMfds[iMfd].iX := oAIni.ReadInteger(sSection, 'X', 0);
+            aMfds[iMfd].iY := oAIni.ReadInteger(sSection, 'Y', 0);
+            aMfds[iMfd].iPage := EnsureRange(oAIni.ReadInteger(sSection, 'Pagina', 0), 0,
+                High(aMfds[iMfd].aPages));
+            // l'MFD rettangolare (doppio) ha sempre due pagine, affiancate
+            aMfds[iMfd].bDouble := SameText(oAIni.ReadString(sSection, 'Formato', ''),
+                FormatIniText[True]) and (Length(aMfds[iMfd].aPages) = 2);
+            if aMfds[iMfd].bDouble then
+                aMfds[iMfd].iPage := 0;
+        end;
+        Inc(iSection);
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TAppConfig.WriteMfdSections
+//** Parametri di ingresso: oAIni: TMemIniFile
+//** Parametri di uscita: nessuno
+//** Scopo: Scrivere l'elenco degli MFD nelle sezioni [MFD.1], [MFD.2], ... di un file .ini.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: cancella prima tutte le sezioni [MFD.N] presenti (cosi'
+//** un MFD tolto sparisce anche dal file), poi scrive una sezione per MFD:
+//** pagine separate da virgole, visibilita', larghezza e altezza, posizione,
+//** pagina mostrata e formato (rettangolare solo con due pagine). Non
+//** scrive su disco: lo fa chi chiama (UpdateFile).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TAppConfig.WriteMfdSections(oAIni: TMemIniFile);
+var
+    oSections: TStringList;
+    sSection: string;
+    iMfd: Integer;
+begin
+    oSections := TStringList.Create;
+    try
+        oAIni.ReadSections(oSections);
+        for sSection in oSections do
+            if StartsText(MFD_SECTION, sSection) then
+                oAIni.EraseSection(sSection);
+    finally
+        oSections.Free;
+    end;
+    for iMfd := 0 to High(aMfds) do
+    begin
+        sSection := MFD_SECTION + IntToStr(iMfd + 1);
+        oAIni.WriteString(sSection, 'Pagine', string.Join(',', aMfds[iMfd].aPages));
+        oAIni.WriteString(sSection, 'Visibilita', VisibilityIniText[aMfds[iMfd].eVisibility]);
+        oAIni.WriteInteger(sSection, 'Larghezza', aMfds[iMfd].iW);
+        oAIni.WriteInteger(sSection, 'Altezza', aMfds[iMfd].iH);
+        oAIni.WriteInteger(sSection, 'X', aMfds[iMfd].iX);
+        oAIni.WriteInteger(sSection, 'Y', aMfds[iMfd].iY);
+        oAIni.WriteInteger(sSection, 'Pagina', aMfds[iMfd].iPage);
+        oAIni.WriteString(sSection, 'Formato', FormatIniText[aMfds[iMfd].bDouble and
+            (Length(aMfds[iMfd].aPages) = 2)]);
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TAppConfig.SaveWidgetSet
+//** Parametri di ingresso: sAFileName, sAName: string
+//** Parametri di uscita: nessuno
+//** Scopo: Salvare solo l'elenco degli MFD e il layout in una configurazione dei widget con un nome.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: crea la cartella se manca e riscrive il file da zero
+//** (UTF-8): [Configurazione] con Nome, Layout e NumeroMFD, poi le sezioni
+//** [MFD.N] (WriteMfdSections). Le altre impostazioni (skin, stile, gioco,
+//** ...) non vengono salvate. Gli errori di scrittura arrivano a chi chiama
+//** come eccezioni.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TAppConfig.SaveWidgetSet(const sAFileName, sAName: string);
+var
+    oIni: TMemIniFile;
+begin
+    ForceDirectories(ExtractFilePath(sAFileName));
+    oIni := TMemIniFile.Create('', TEncoding.UTF8);
+    try
+        oIni.Rename(sAFileName, False);
+        oIni.WriteString(WIDGET_SET_SECTION, 'Nome', sAName);
+        oIni.WriteString(WIDGET_SET_SECTION, 'Layout', LayoutIniText[eLayout]);
+        oIni.WriteInteger(WIDGET_SET_SECTION, 'NumeroMFD', Length(aMfds));
+        WriteMfdSections(oIni);
+        oIni.UpdateFile;
+    finally
+        oIni.Free;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TAppConfig.bLoadWidgetSet
+//** Parametri di ingresso: sAFileName: string
+//** Parametri di uscita: sAError: string; Result: Boolean
+//** Scopo: Sostituire l'elenco degli MFD e il layout con quelli di una configurazione dei widget salvata.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: il file deve esistere e avere la sezione
+//** [Configurazione]; l'elenco viene sostituito anche se e' vuoto (una
+//** configurazione salvata dopo aver azzerato l'elenco). Il layout viene
+//** preso dal file se e' uno di quelli conosciuti, altrimenti resta quello
+//** attuale; senza MFD il layout Personalizzato non ha senso e torna quello
+//** predefinito. In caso di errore la configurazione non cambia.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TAppConfig.bLoadWidgetSet(const sAFileName: string; out sAError: string): Boolean;
+var
+    oIni: TMemIniFile;
+    sText: string;
+    eMode: TLayoutMode;
+begin
+    Result := False;
+    sAError := '';
+    if not FileExists(sAFileName) then
+    begin
+        sAError := sTr('config.set.missing', 'il file non esiste');
+        Exit;
+    end;
+    try
+        oIni := TMemIniFile.Create(sAFileName, TEncoding.UTF8);
+        try
+            if not oIni.SectionExists(WIDGET_SET_SECTION) then
+            begin
+                sAError := sTr('config.set.invalid', 'non e'' una configurazione dei widget');
+                Exit;
+            end;
+            ReadMfdSections(oIni);
+            sText := oIni.ReadString(WIDGET_SET_SECTION, 'Layout', LayoutIniText[eLayout]);
+            for eMode := Low(TLayoutMode) to High(TLayoutMode) do
+                if SameText(sText, LayoutIniText[eMode]) then
+                    eLayout := eMode;
+            if (eLayout = lmCustom) and (Length(aMfds) = 0) then
+                eLayout := DefLayout;
+            Result := True;
+        finally
+            oIni.Free;
+        end;
+    except
+        on oError: Exception do
+            sAError := oError.Message;
+    end;
+end;
+
 
 initialization
     rGIniFormat := TFormatSettings.Create;

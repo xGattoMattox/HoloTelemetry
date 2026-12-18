@@ -3,7 +3,7 @@
 //** Autore: Citizen GattoMatto
 //** Nome unit: Holo.Setup
 //** Scopo: Schermata di configurazione (Setup) di HoloTelemetry.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: come in HoloInput lavora su una COPIA della configurazione:
 //** La finestra si apre sempre al centro dello schermo principale, anche se
@@ -19,15 +19,26 @@
 //**               sempre in primo piano, animazioni, saldo aUEC visibile, stile
 //**               dei widget (pannello / MFD);
 //**   WIDGET      elenco degli MFD da creare, nell'ordine di disposizione. Per
-//**               ogni MFD si sceglie se e' SINGOLO (accanto il tipo di widget
-//**               che contiene) o MULTIPLO (sotto, una riga per pagina con il
-//**               suo tipo di widget e i pulsanti SU / GIU' / TOGLI, e una riga
-//**               per aggiungere una pagina); poi la visibilita' ("Sempre
+//**               ogni MFD si sceglie se e' SINGOLO o MULTIPLO (sotto, una riga
+//**               per pagina con il suo tipo di widget e i pulsanti SU / GIU' /
+//**               TOGLI, e una riga per aggiungere una pagina). Un MFD singolo
+//**               ha anche il FORMATO: QUADRATO (accanto il tipo di widget che
+//**               contiene) o RETTANGOLARE (MFD doppio: sotto due righe,
+//**               "sinistra" e "destra", con il widget di ogni meta'; SU / GIU'
+//**               le scambiano); per un multiplo il formato e' disattivato. Poi
+//**               la visibilita' ("Sempre
 //**               visibile" o "Visibile se ci sono dati"), larghezza e altezza
 //**               (0 = automatiche) e i pulsanti SU / GIU' / TOGLI dell'MFD. Si
 //**               possono mescolare MFD singoli e multipli. In fondo si sceglie
 //**               il tipo del nuovo MFD (singolo / multiplo e widget) e si
-//**               preme AGGIUNGI;
+//**               preme AGGIUNGI. Nel riquadro CONFIGURAZIONI DEI WIDGET:
+//**               SALVA CONFIGURAZIONE scrive l'elenco attuale (con formato,
+//**               visibilita', dimensioni e posizioni) e il layout in un file
+//**               con il nome scritto accanto (Holo.Config, SaveWidgetSet);
+//**               CARICA sostituisce elenco e layout con quelli della
+//**               configurazione scelta; AZZERA ELENCO toglie tutti gli MFD.
+//**               Carica e Azzera cambiano solo l'elenco di lavoro: si
+//**               applicano con SALVA (CHIUDI li annulla);
 //**   TELEMETRIA  porta del server della telemetria, cartella del gioco
 //**               scelta a mano (la configurazione di user.cfg si fa con il
 //**               pulsante "Gioco" della barra comandi) e passphrase della
@@ -72,8 +83,9 @@ type
         iPage: Integer;             // pagina della riga (rkPage)
         oNumber: TLabel;            // numero dell'MFD / "pagina N"
         oMode: TComboBox;           // rkMfd: Singolo / Multiplo
+        oFormat: TComboBox;         // rkMfd: Quadrato / Rettangolare (solo MFD singolo)
         oType: TComboBox;           // rkMfd singolo, rkPage: tipo di widget; rkAddPage: tipo da aggiungere
-        oPages: TLabel;             // rkMfd multiplo: numero di pagine
+        oPages: TLabel;             // rkMfd multiplo: numero di pagine; rettangolare: "due widget affiancati"
         oVisibility: TComboBox;     // rkMfd
         oW, oH: TNumberBox;         // rkMfd
         oUp, oDown, oRemove: THoloButton;   // rkMfd, rkPage
@@ -116,6 +128,8 @@ type
         aFMfds: TArray<TSetupMfd>;                // elenco di lavoro degli MFD
         oFAddMode, oFAddType: TComboBox;
         oFCount: TLabel;
+        oFSetName: TEdit;                         // nome con cui salvare la configurazione dei widget
+        oFSets: TComboBox;                        // configurazioni dei widget salvate
         // pagina Telemetria
         oFPort: TNumberBox;
         oFGameFolder: TEdit;
@@ -149,11 +163,18 @@ type
         procedure SkinChange(oSender: TObject);
         procedure LangChange(oSender: TObject);
         procedure RowModeChange(oSender: TObject);
+        procedure RowFormatChange(oSender: TObject);
         procedure RowUpClick(oSender: TObject);
         procedure RowDownClick(oSender: TObject);
         procedure RowRemoveClick(oSender: TObject);
         procedure RowAddPageClick(oSender: TObject);
         procedure BtnAddClick(oSender: TObject);
+        procedure BtnSetSaveClick(oSender: TObject);
+        procedure BtnSetLoadClick(oSender: TObject);
+        procedure BtnSetClearClick(oSender: TObject);
+        procedure FillWidgetSets(const sASelect: string);
+        procedure SetWorkMfds(const aAMfds: TArray<TMfdEntry>);
+        function aWorkMfds: TArray<TMfdEntry>;
         procedure BtnBrowseClick(oSender: TObject);
         procedure BtnPasteClick(oSender: TObject);
         procedure BtnDossierClick(oSender: TObject);
@@ -179,7 +200,7 @@ implementation
 
 uses
     System.Rtti, FMX.Dialogs, FMX.Platform,
-    Holo.Widget, Holo.Grpc;
+    Holo.Widget, Holo.Grpc, Holo.Dialog;
 
 const
     PAGE_BTN_Y = 54;     // riga dei pulsanti delle pagine
@@ -190,13 +211,15 @@ const
     /// colonne dell'elenco degli MFD (pixel dal bordo sinistro del riquadro)
     COL_NUMBER = 12;
     COL_MODE = 40;
-    COL_TYPE = 158;
-    COL_VISIBILITY = 396;
-    COL_WIDTH = 604;
-    COL_HEIGHT = 676;
-    COL_UP = 750;
-    COL_DOWN = 800;
-    COL_REMOVE = 850;
+    COL_FORMAT = 158;
+    COL_TYPE = 296;
+    COL_VISIBILITY = 534;
+    COL_WIDTH = 742;
+    COL_HEIGHT = 814;
+    COL_UP = 888;
+    COL_DOWN = 938;
+    COL_REMOVE = 988;
+    COL_FORMAT_W = 130;  // larghezza della combo del formato
     COL_TYPE_W = 230;    // larghezza della combo del tipo di widget
     /// testi del setup: font di sistema, piu' leggibile (come HoloInput)
     SETUP_FONT = 'Segoe UI';
@@ -526,7 +549,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Costruire tutta l'interfaccia del setup.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: cornice attorno alla finestra, titolo e pulsanti delle
 //** pagine in alto, tre pagine (Generale, Widget, Telemetria) al centro,
@@ -622,6 +645,7 @@ begin
     oAddFrame(8, 0, dFormWidth, 360);
     oAddLabel(COL_NUMBER + 8, 10, 30, '#', 10);
     oAddLabel(COL_MODE + 8, 10, 110, sTr('setup.wid.col.mode', 'MFD'), 10);
+    oAddLabel(COL_FORMAT + 8, 10, COL_FORMAT_W, sTr('setup.wid.col.format', 'Formato'), 10);
     oAddLabel(COL_TYPE + 8, 10, COL_TYPE_W, sTr('setup.wid.col.type', 'Widget / pagine'), 10);
     oAddLabel(COL_VISIBILITY + 8, 10, 200, sTr('setup.wid.col.visibility', 'Visibilita'''), 10);
     oAddLabel(COL_WIDTH + 8, 10, 66, sTr('setup.wid.col.width', 'Largh.'), 10);
@@ -643,7 +667,26 @@ begin
     oFCount := oAddLabel(624, 414, 300, '', 10);
     oAddLabel(20, 444, dFormWidth - 40, sTr('setup.wid.hint',
         'Larghezza e altezza 0 = automatiche. Un MFD multiplo mostra una pagina alla volta: ' +
-        'si cambia con i tasti in basso sulla cornice.'), 10);
+        'si cambia con i tasti in basso sulla cornice. Un MFD singolo rettangolare mostra due widget ' +
+        'affiancati.'), 10);
+
+    // configurazioni dei widget salvate con un nome
+    oAddFrame(8, 484, dFormWidth, 124);
+    oAddLabel(20, 494, 400, sTr('setup.wid.sets', 'CONFIGURAZIONI DEI WIDGET'), 13, True);
+    oAddLabel(20, 526, 60, sTr('setup.wid.sets.name', 'Nome'));
+    oFSetName := TEdit.Create(Self);
+    oFSetName.Parent := oFPage;
+    oFSetName.SetBounds(80, 524, 250, 24);
+    oFSetName.MaxLength := MAX_WIDGET_SET_NAME;
+    oAddButton(346, 519, 210, sTr('setup.wid.sets.save', 'Salva configurazione'), BtnSetSaveClick);
+    oAddLabel(592, 526, 80, sTr('setup.wid.sets.saved', 'Salvate'));
+    oFSets := oAddCombo(672, 524, 250);
+    oAddButton(938, 519, 120, sTr('setup.wid.sets.load', 'Carica'), BtnSetLoadClick);
+    oAddButton(20, 559, 210, sTr('setup.wid.sets.clear', 'Azzera elenco'), BtnSetClearClick);
+    oAddText(246, 560, dFormWidth - 260, 44, sTr('setup.wid.sets.hint',
+        'Salva scrive subito l''elenco qui sopra (formato, visibilita'', dimensioni e posizioni) e il ' +
+        'layout nella cartella Configurazioni. Carica e Azzera cambiano l''elenco: per applicarlo premi ' +
+        'Salva in basso, Chiudi lo annulla.'));
 
     //** pagina TELEMETRIA **********************************************************************************
     oNewPage(2, sTr('setup.page.telemetry', 'Telemetria'));
@@ -718,7 +761,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Popolare i campi con i valori della configurazione di lavoro.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: bFLoading evita che i gestori OnChange reagiscano ai
 //** valori scritti da qui. L'elenco degli MFD viene copiato in aFMfds (le
@@ -730,7 +773,7 @@ end;
 //***********************************************************************************************************
 procedure TfrmSetup.LoadValues;
 var
-    iMfd, iLang: Integer;
+    iLang: Integer;
 begin
     bFLoading := True;
     try
@@ -757,13 +800,9 @@ begin
         oFAddMode.ItemIndex := 0;
         if oFAddType.Count > 0 then
             oFAddType.ItemIndex := 0;
-        SetLength(aFMfds, Length(oFConfig.aMfds));
-        for iMfd := 0 to High(aFMfds) do
-        begin
-            aFMfds[iMfd].rEntry := oFConfig.aMfds[iMfd];
-            aFMfds[iMfd].rEntry.aPages := Copy(oFConfig.aMfds[iMfd].aPages);
-            aFMfds[iMfd].bMulti := Length(aFMfds[iMfd].rEntry.aPages) > 1;
-        end;
+        SetWorkMfds(oFConfig.aMfds);
+        oFSetName.Text := '';
+        FillWidgetSets('');
     finally
         bFLoading := False;
     end;
@@ -778,7 +817,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Copiare i valori dei campi nella configurazione di lavoro (premendo Salva).
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: l'elenco degli MFD viene prima riletto dalle righe
 //** (ReadRows), poi copiato nella configurazione (liste delle pagine con
@@ -789,7 +828,6 @@ end;
 procedure TfrmSetup.ReadValues;
 var
     oSkinClass: TSkinClass;
-    iMfd: Integer;
 begin
     oSkinClass := oSkinByIndex(oFSkin.ItemIndex);
     if oSkinClass <> nil then
@@ -815,14 +853,66 @@ begin
     oFConfig.iTelemetryPort := Round(oFPort.Value);
     oFConfig.sGameFolder := Trim(oFGameFolder.Text);
     oFConfig.sTelemetryPassphrase := sCleanPassphrase(oFPassphrase.Text);
-    ReadRows;
-    SetLength(oFConfig.aMfds, Length(aFMfds));
+    oFConfig.aMfds := aWorkMfds;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.SetWorkMfds
+//** Parametri di ingresso: aAMfds: TArray<TMfdEntry>
+//** Parametri di uscita: nessuno
+//** Scopo: Riempire l'elenco di lavoro degli MFD (aFMfds) da un elenco della configurazione.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: copia ogni voce con le sue pagine; il formato
+//** rettangolare resta solo con due pagine e un MFD con piu' pagine non
+//** rettangolare e' multiplo. Le righe le ricrea chi chiama (RebuildRows).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.SetWorkMfds(const aAMfds: TArray<TMfdEntry>);
+var
+    iMfd: Integer;
+begin
+    SetLength(aFMfds, Length(aAMfds));
     for iMfd := 0 to High(aFMfds) do
     begin
-        oFConfig.aMfds[iMfd] := aFMfds[iMfd].rEntry;
-        oFConfig.aMfds[iMfd].aPages := Copy(aFMfds[iMfd].rEntry.aPages);
-        oFConfig.aMfds[iMfd].iPage := EnsureRange(oFConfig.aMfds[iMfd].iPage, 0,
-            Max(0, High(oFConfig.aMfds[iMfd].aPages)));
+        aFMfds[iMfd].rEntry := aAMfds[iMfd];
+        aFMfds[iMfd].rEntry.aPages := Copy(aAMfds[iMfd].aPages);
+        aFMfds[iMfd].rEntry.bDouble := aFMfds[iMfd].rEntry.bDouble and
+            (Length(aFMfds[iMfd].rEntry.aPages) = 2);
+        aFMfds[iMfd].bMulti := (Length(aFMfds[iMfd].rEntry.aPages) > 1) and not aFMfds[iMfd].rEntry.bDouble;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmSetup.aWorkMfds
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: Result: TArray<TMfdEntry>
+//** Scopo: Elenco degli MFD della configurazione ricavato dalle righe del Setup.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: rilegge le righe (ReadRows) e copia l'elenco di lavoro
+//** con le pagine; la pagina mostrata resta nei limiti e il formato
+//** rettangolare vale solo per un MFD singolo con due pagine.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmSetup.aWorkMfds: TArray<TMfdEntry>;
+var
+    iMfd: Integer;
+begin
+    ReadRows;
+    SetLength(Result, Length(aFMfds));
+    for iMfd := 0 to High(aFMfds) do
+    begin
+        Result[iMfd] := aFMfds[iMfd].rEntry;
+        Result[iMfd].aPages := Copy(aFMfds[iMfd].rEntry.aPages);
+        Result[iMfd].iPage := EnsureRange(Result[iMfd].iPage, 0, Max(0, High(Result[iMfd].aPages)));
+        // rettangolare: solo un MFD singolo con le sue due pagine
+        Result[iMfd].bDouble := aFMfds[iMfd].rEntry.bDouble and not aFMfds[iMfd].bMulti and
+            (Length(Result[iMfd].aPages) = 2);
     end;
 end;
 
@@ -974,7 +1064,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Liberare tutti i controlli delle righe dell'elenco degli MFD.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: i pulsanti vengono prima tolti da oFButtons (la lista che
 //** ApplyColors colora); i controlli non usati da una riga sono nil e Free li
@@ -993,6 +1083,7 @@ begin
         oFButtons.Remove(aFRows[iRow].oAdd);
         aFRows[iRow].oNumber.Free;
         aFRows[iRow].oMode.Free;
+        aFRows[iRow].oFormat.Free;
         aFRows[iRow].oType.Free;
         aFRows[iRow].oPages.Free;
         aFRows[iRow].oVisibility.Free;
@@ -1013,13 +1104,18 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Ricreare le righe dell'elenco degli MFD da aFMfds.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: libera le righe esistenti e, dentro il riquadro a
 //** scorrimento, crea per ogni MFD:
-//**   - la riga dell'MFD: numero, Singolo / Multiplo, il tipo di widget (MFD
-//**     singolo) oppure il numero di pagine (MFD multiplo), visibilita',
-//**     larghezza e altezza (0 = automatiche) e i pulsanti SU / GIU' / TOGLI;
+//**   - la riga dell'MFD: numero, Singolo / Multiplo, formato (Quadrato /
+//**     Rettangolare, disattivato per un multiplo), il tipo di widget (MFD
+//**     singolo quadrato), "due widget affiancati" (rettangolare) oppure il
+//**     numero di pagine (MFD multiplo), visibilita', larghezza e altezza
+//**     (0 = automatiche) e i pulsanti SU / GIU' / TOGLI;
+//**   - solo per un MFD rettangolare, le righe "sinistra" e "destra" con il
+//**     tipo di widget di ogni meta' e SU / GIU' (che le scambiano), senza
+//**     TOGLI: le pagine sono sempre due;
 //**   - solo per un MFD multiplo, una riga per pagina ("pagina N", tipo di
 //**     widget, SU / GIU' / TOGLI; TOGLI manca se la pagina e' l'unica) e,
 //**     se le pagine sono meno di MAX_PAGES, la riga con il tipo da aggiungere
@@ -1103,10 +1199,21 @@ begin
             rRow.oMode.ItemIndex := Ord(aFMfds[iMfd].bMulti);
             rRow.oMode.Tag := iRow;
             rRow.oMode.OnChange := RowModeChange;
+            // formato: solo per un MFD singolo (per un multiplo resta Quadrato e disattivato)
+            rRow.oFormat := oAddCombo(COL_FORMAT, dPosY, COL_FORMAT_W);
+            rRow.oFormat.Items.Add(sTr('setup.wid.format.square', 'Quadrato'));
+            rRow.oFormat.Items.Add(sTr('setup.wid.format.rect', 'Rettangolare'));
+            rRow.oFormat.ItemIndex := Ord(aFMfds[iMfd].rEntry.bDouble and not aFMfds[iMfd].bMulti);
+            rRow.oFormat.Enabled := not aFMfds[iMfd].bMulti;
+            rRow.oFormat.Tag := iRow;
+            rRow.oFormat.OnChange := RowFormatChange;
             if aFMfds[iMfd].bMulti then
                 rRow.oPages := oRowLabel(COL_TYPE + 8, dPosY + 2, COL_TYPE_W - 8,
                     sTrFmt('setup.wid.pages', 'Pagine: %d (massimo %d)',
                     [Length(aFMfds[iMfd].rEntry.aPages), MAX_PAGES]))
+            else if aFMfds[iMfd].rEntry.bDouble then
+                rRow.oPages := oRowLabel(COL_TYPE + 8, dPosY + 2, COL_TYPE_W - 8,
+                    sTr('setup.wid.double', 'Due widget affiancati'))
             else if Length(aFMfds[iMfd].rEntry.aPages) > 0 then
             begin
                 rRow.oType := oTypeCombo(COL_TYPE, dPosY, aFMfds[iMfd].rEntry.aPages[0], sUnknownId);
@@ -1123,6 +1230,28 @@ begin
             AddButtons(iMfd = 0, iMfd = High(aFMfds), True);
             AddRow;
 
+            // righe delle due meta' dell'MFD rettangolare
+            if aFMfds[iMfd].rEntry.bDouble and (Length(aFMfds[iMfd].rEntry.aPages) = 2) then
+            begin
+                for iPage := 0 to 1 do
+                begin
+                    rRow := Default(TMfdRowCtl);
+                    rRow.eKind := rkPage;
+                    rRow.iMfd := iMfd;
+                    rRow.iPage := iPage;
+                    if iPage = 0 then
+                        rRow.oNumber := oRowLabel(COL_FORMAT + 16, dPosY + 2, COL_FORMAT_W - 16,
+                            sTr('setup.wid.left', 'sinistra'))
+                    else
+                        rRow.oNumber := oRowLabel(COL_FORMAT + 16, dPosY + 2, COL_FORMAT_W - 16,
+                            sTr('setup.wid.right', 'destra'));
+                    rRow.oType := oTypeCombo(COL_TYPE, dPosY, aFMfds[iMfd].rEntry.aPages[iPage], sUnknownId);
+                    rRow.sUnknownId := sUnknownId;
+                    AddButtons(iPage = 0, iPage = 1, False);
+                    AddRow;
+                end;
+                Continue;
+            end;
             if not aFMfds[iMfd].bMulti then
                 Continue;
             // righe delle pagine dell'MFD multiplo
@@ -1197,12 +1326,13 @@ end;
 //** Parametri di ingresso: oSender: TObject
 //** Parametri di uscita: nessuno
 //** Scopo: Cambiato Singolo / Multiplo di un MFD: rifare le sue righe.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: da singolo a multiplo la pagina attuale diventa la prima
-//** pagina (sotto compaiono le righe delle pagine); da multiplo a singolo
-//** resta solo la prima pagina. La ricostruzione e' rimandata perche' la
-//** combo fa parte della riga che viene liberata.
+//** pagina (sotto compaiono le righe delle pagine; un rettangolare porta le
+//** sue due pagine) e il formato torna quadrato; da multiplo a singolo
+//** resta solo la prima pagina, nel formato quadrato. La ricostruzione e'
+//** rimandata perche' la combo fa parte della riga che viene liberata.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmSetup.RowModeChange(oSender: TObject);
@@ -1221,8 +1351,70 @@ begin
     if bMulti = aFMfds[iMfd].bMulti then
         Exit;
     aFMfds[iMfd].bMulti := bMulti;
+    aFMfds[iMfd].rEntry.bDouble := False;
     if not bMulti and (Length(aFMfds[iMfd].rEntry.aPages) > 1) then
         SetLength(aFMfds[iMfd].rEntry.aPages, 1);
+    QueueRebuildRows;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.RowFormatChange
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Cambiato il formato (Quadrato / Rettangolare) di un MFD singolo: rifare le sue righe.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: da quadrato a rettangolare il widget attuale diventa la
+//** meta' sinistra e per la destra si propone il widget successivo
+//** nell'elenco (si cambia dalla riga "destra"); da rettangolare a quadrato
+//** resta solo il widget di sinistra. Le dimensioni salvate diventano
+//** automatiche, perche' la forma dell'MFD cambia. La ricostruzione e'
+//** rimandata perche' la combo fa parte della riga che viene liberata.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.RowFormatChange(oSender: TObject);
+var
+    iRow, iMfd, iClass: Integer;
+    bDouble: Boolean;
+    oClass: TTelemetryWidgetClass;
+    sRight: string;
+begin
+    if bFLoading then
+        Exit;
+    iRow := (oSender as TComboBox).Tag;
+    if (iRow < 0) or (iRow > High(aFRows)) then
+        Exit;
+    ReadRows;
+    iMfd := aFRows[iRow].iMfd;
+    if (iMfd < 0) or (iMfd > High(aFMfds)) or aFMfds[iMfd].bMulti then
+        Exit;
+    bDouble := aFRows[iRow].oFormat.ItemIndex = 1;
+    if bDouble = aFMfds[iMfd].rEntry.bDouble then
+        Exit;
+    if bDouble then
+    begin
+        if Length(aFMfds[iMfd].rEntry.aPages) = 0 then
+            Exit;
+        // destra: il widget che segue quello di sinistra nell'elenco delle classi
+        sRight := aFMfds[iMfd].rEntry.aPages[0];
+        oClass := oFindWidgetClass(sRight);
+        for iClass := 0 to iWidgetClassCount - 1 do
+            if (oClass <> nil) and (oWidgetClassByIndex(iClass) = oClass) then
+            begin
+                sRight := oWidgetClassByIndex((iClass + 1) mod iWidgetClassCount).sId;
+                Break;
+            end;
+        SetLength(aFMfds[iMfd].rEntry.aPages, 1);
+        aFMfds[iMfd].rEntry.aPages := aFMfds[iMfd].rEntry.aPages + [sRight];
+    end
+    else
+        SetLength(aFMfds[iMfd].rEntry.aPages, 1);
+    aFMfds[iMfd].rEntry.bDouble := bDouble;
+    aFMfds[iMfd].rEntry.iPage := 0;
+    aFMfds[iMfd].rEntry.iW := 0;
+    aFMfds[iMfd].rEntry.iH := 0;
     QueueRebuildRows;
 end;
 
@@ -1416,6 +1608,179 @@ begin
     aFMfds := aFMfds + [rMfd];
     RebuildRows;
     oFRowsBox.ViewportPosition := PointF(0, Max(0, Length(aFRows) * ROW_DY - oFRowsBox.Height + 8));
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.FillWidgetSets
+//** Parametri di ingresso: sASelect: string
+//** Parametri di uscita: nessuno
+//** Scopo: Elencare nella combo le configurazioni dei widget salvate.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: in ordine alfabetico (aWidgetSetNames); sceglie quella
+//** con il nome sASelect, altrimenti la prima.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.FillWidgetSets(const sASelect: string);
+var
+    sName: string;
+begin
+    oFSets.BeginUpdate;
+    try
+        oFSets.Items.Clear;
+        for sName in aWidgetSetNames do
+            oFSets.Items.Add(sName);
+        oFSets.ItemIndex := oFSets.Items.IndexOf(sASelect);
+        if (oFSets.ItemIndex < 0) and (oFSets.Count > 0) then
+            oFSets.ItemIndex := 0;
+    finally
+        oFSets.EndUpdate;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnSetSaveClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Salvare l'elenco attuale degli MFD e il layout come configurazione dei widget con il nome scritto.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: il nome viene ripulito (sCleanWidgetSetName) e non puo'
+//** essere vuoto; se la configurazione esiste gia' chiede se sostituirla.
+//** Salva l'elenco come e' nelle righe in questo momento (anche se non
+//** ancora confermato con Salva) e il layout scelto nella pagina Generale,
+//** in un file della cartella delle configurazioni (SaveWidgetSet); poi
+//** aggiorna l'elenco delle configurazioni salvate.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnSetSaveClick(oSender: TObject);
+var
+    oSet: TAppConfig;
+    sTitle, sName, sFile: string;
+begin
+    sTitle := sTr('setup.wid.sets.title', 'Configurazioni dei widget');
+    sName := sCleanWidgetSetName(oFSetName.Text);
+    if sName = '' then
+    begin
+        HoloMessage(sTitle, sTr('setup.wid.sets.noname', 'Scrivi il nome della configurazione da salvare.'),
+            rFColors);
+        Exit;
+    end;
+    sFile := sWidgetSetFileName(sName);
+    if FileExists(sFile) and not bHoloConfirm(sTitle, sTrFmt('setup.wid.sets.overwrite',
+        'La configurazione "%s" esiste gia''. Vuoi sostituirla?', [sName]), rFColors,
+        sTr('setup.wid.sets.replace', 'Sostituisci'), sTr('setup.btn.cancel', 'Annulla')) then
+        Exit;
+    oSet := TAppConfig.Create;
+    try
+        oSet.aMfds := aWorkMfds;
+        if oFLayout.ItemIndex >= 0 then
+            oSet.eLayout := TLayoutMode(oFLayout.ItemIndex)
+        else
+            oSet.eLayout := oFConfig.eLayout;
+        try
+            oSet.SaveWidgetSet(sFile, sName);
+        except
+            on oError: Exception do
+            begin
+                HoloMessage(sTitle, sTrFmt('setup.wid.sets.savefail', 'Salvataggio non riuscito:' + sLineBreak +
+                    '%s', [oError.Message]), rFColors);
+                Exit;
+            end;
+        end;
+    finally
+        oSet.Free;
+    end;
+    oFSetName.Text := sName;
+    FillWidgetSets(sName);
+    HoloMessage(sTitle, sTrFmt('setup.wid.sets.saved.text', 'Configurazione "%s" salvata (%d MFD).',
+        [sName, Length(aFMfds)]), rFColors);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnSetLoadClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Sostituire l'elenco degli MFD e il layout con quelli della configurazione dei widget scelta.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: chiede conferma, poi legge il file (bLoadWidgetSet) in
+//** una configurazione di appoggio e ne copia elenco (SetWorkMfds) e
+//** layout nelle pagine del Setup; si applicano con Salva (Chiudi li
+//** annulla). Il nome della configurazione caricata va nella casella del
+//** nome, cosi' risalvarla la aggiorna.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnSetLoadClick(oSender: TObject);
+var
+    oSet: TAppConfig;
+    sTitle, sName, sError: string;
+begin
+    if oFSets.ItemIndex < 0 then
+        Exit;
+    sTitle := sTr('setup.wid.sets.title', 'Configurazioni dei widget');
+    sName := oFSets.Items[oFSets.ItemIndex];
+    if not bHoloConfirm(sTitle, sTrFmt('setup.wid.sets.askload', 'Sostituire l''elenco attuale degli MFD ' +
+        'con la configurazione "%s"?' + sLineBreak + 'Per applicarla premi poi Salva.', [sName]), rFColors,
+        sTr('setup.wid.sets.load', 'Carica'), sTr('setup.btn.cancel', 'Annulla')) then
+        Exit;
+    oSet := TAppConfig.Create;
+    try
+        oSet.Assign(oFConfig);
+        if oFLayout.ItemIndex >= 0 then
+            oSet.eLayout := TLayoutMode(oFLayout.ItemIndex);
+        if not oSet.bLoadWidgetSet(sWidgetSetFileName(sName), sError) then
+        begin
+            HoloMessage(sTitle, sTrFmt('setup.wid.sets.loadfail', 'Impossibile caricare "%s":' + sLineBreak +
+                '%s', [sName, sError]), rFColors);
+            Exit;
+        end;
+        ReadRows;
+        SetWorkMfds(oSet.aMfds);
+        bFLoading := True;
+        try
+            oFLayout.ItemIndex := Ord(oSet.eLayout);
+        finally
+            bFLoading := False;
+        end;
+    finally
+        oSet.Free;
+    end;
+    oFSetName.Text := sName;
+    RebuildRows;
+    oFRowsBox.ViewportPosition := PointF(0, 0);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmSetup.BtnSetClearClick
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Azzerare l'elenco degli MFD (pulsante AZZERA ELENCO).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: chiede conferma e toglie tutte le righe; si applica con
+//** Salva (Chiudi lo annulla). Gli MFD si aggiungono poi dal riquadro
+//** AGGIUNGI UN MFD o caricando una configurazione salvata.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmSetup.BtnSetClearClick(oSender: TObject);
+begin
+    if Length(aFMfds) = 0 then
+        Exit;
+    if not bHoloConfirm(sTr('setup.wid.sets.title', 'Configurazioni dei widget'), sTr('setup.wid.sets.askclear',
+        'Togliere tutti gli MFD dall''elenco?' + sLineBreak + 'Per applicare premi poi Salva; Chiudi annulla.'),
+        rFColors, sTr('setup.wid.sets.clear', 'Azzera elenco'), sTr('setup.btn.cancel', 'Annulla')) then
+        Exit;
+    aFMfds := nil;
+    RebuildRows;
 end;
 
 //***********************************************************************************************************

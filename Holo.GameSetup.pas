@@ -3,15 +3,20 @@
 //** Autore: Citizen GattoMatto
 //** Nome unit: Holo.GameSetup
 //** Scopo: Ricerca di Star Citizen sul disco e attivazione della telemetria nel file user.cfg.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: ogni "canale" del gioco (LIVE, PTU, EPTU, TECH-PREVIEW,
 //** ...) e' una cartella con Bin64\StarCitizen.exe e, se l'utente l'ha
 //** creato, il file user.cfg con le variabili di configurazione (CVar).
-//** La telemetria si attiva con tre righe in user.cfg:
+//** La telemetria si attiva con quattro righe in user.cfg:
 //**     grpc.client.server.enabled = 1       avvia il server gRPC locale
 //**     grpc.client.server.port = 2942       porta del server
 //**     server.game.telemetry.enabled = 1    pubblica la telemetria
+//**     server.game.telemetry.debug.displayinfo = 1
+//**                                          aggiunge ai dati le statistiche di
+//**                                          prestazioni e di rete (aggiornate
+//**                                          una volta al secondo), mostrate
+//**                                          dall'MFD Prestazioni
 //** HoloTelemetry e' pensato per la versione 5 del gioco e successive: il
 //** numero di versione si legge dalle informazioni di versione dell'exe
 //** (non e' quello mostrato dal launcher) e i canali precedenti vengono
@@ -50,8 +55,8 @@ const
     USER_CFG_BACKUP = 'user.cfg.holotelemetry.bak';
 
 type
-    /// Righe di user.cfg necessarie alla telemetria.
-    TCfgKey = (ckServerEnabled, ckServerPort, ckTelemetryEnabled);
+    /// Righe di user.cfg necessarie alla telemetria (ckTelemetryDebug: dati delle prestazioni).
+    TCfgKey = (ckServerEnabled, ckServerPort, ckTelemetryEnabled, ckTelemetryDebug);
     /// Stato di una riga: assente, presente ma disattivata (0 o porta non valida), corretta.
     TCfgLineState = (clMissing, clDisabled, clOk);
     /// Esito della modifica di user.cfg.
@@ -78,7 +83,7 @@ type
 
 const
     CFG_KEYS: array[TCfgKey] of string = ('grpc.client.server.enabled', 'grpc.client.server.port',
-        'server.game.telemetry.enabled');
+        'server.game.telemetry.enabled', 'server.game.telemetry.debug.displayinfo');
 
 /// Canali del gioco trovati nei percorsi abituali e nella cartella sACustomFolder (se non vuota).
 function aFindGameChannels(const sACustomFolder: string): TArray<TGameChannel>;
@@ -240,11 +245,13 @@ end;
 //** Parametri di ingresso: sAFolder: string
 //** Parametri di uscita: Result: TGameChannel
 //** Scopo: Leggere versione del gioco e stato delle righe della telemetria in user.cfg.
-//** Data Ultima Modifica: 27/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: se una variabile compare piu' volte vale l'ultima, come
-//** nel gioco. La porta e' valida tra 1024 e 65535 (limiti del gioco). Un
-//** user.cfg che non si riesce a leggere viene trattato come assente.
+//** nel gioco. Le variabili booleane (server, telemetria, dati delle
+//** prestazioni) sono attive con 1 / true. La porta e' valida tra 1024 e
+//** 65535 (limiti del gioco). Un user.cfg che non si riesce a leggere
+//** viene trattato come assente.
 //***********************************************************************************************************
 //***********************************************************************************************************
 function rInspectChannel(const sAFolder: string): TGameChannel;
@@ -296,7 +303,7 @@ begin
                 end;
             end
             else
-                for eKey in [ckServerEnabled, ckTelemetryEnabled] do
+                for eKey in [ckServerEnabled, ckTelemetryEnabled, ckTelemetryDebug] do
                     if sKey = CFG_KEYS[eKey] then
                         if bIsTrueValue(sValue) then
                             Result.aLines[eKey] := clOk

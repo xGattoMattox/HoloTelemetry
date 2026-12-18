@@ -49,3 +49,9 @@ updaterepository.bat
 
 # --- sagome delle navi ricavate dai file del gioco: non si pubblicano ---
 sagome.txt
+
+# --- configurazioni dei widget salvate dal Setup (dati dell'utente) ---
+Configurazioni/
+
+# --- immagine Social Preview (si carica a mano in GitHub > Settings) ---
+ARTWORK/HoloTelemetry_social_preview.png

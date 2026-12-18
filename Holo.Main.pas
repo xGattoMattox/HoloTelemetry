@@ -4,23 +4,30 @@
 //** Nome unit: Holo.Main
 //** Scopo: Form principale = overlay trasparente, senza bordi, sempre in primo piano, con gli MFD
 //**        della telemetria.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: modalita' (come in HoloInput):
-//**   BLOCCATO  : la finestra copre solo l'area degli MFD e della barra
-//**               comandi ed e' "click-through" (WS_EX_TRANSPARENT): i click
-//**               passano al gioco. Restano cliccabili la barra comandi e i
-//**               tasti di cambio pagina degli MFD multipli: quando il mouse
-//**               ci passa sopra la finestra smette di essere trasparente ai
-//**               click (UpdateHotZone), cosi' funzionano anche sopra il gioco.
+//**   BLOCCATO  : la finestra copre solo l'area degli MFD ed e'
+//**               "click-through" (WS_EX_TRANSPARENT): i click passano al
+//**               gioco. La barra comandi sparisce e l'applicazione si riduce
+//**               a un'icona nella barra delle notifiche (tray, accanto
+//**               all'orologio), con lo stato della telemetria nel suo
+//**               suggerimento: per sbloccare si fa doppio click sull'icona.
+//**               Il pulsante sparisce dalla barra delle applicazioni (e da
+//**               Alt+Tab): resta solo l'icona.
+//**               Restano cliccabili i tasti di cambio pagina degli MFD
+//**               multipli: quando il mouse ci passa sopra la finestra smette
+//**               di essere trasparente ai click (UpdateHotZone), cosi'
+//**               funzionano anche sopra il gioco.
 //**   SBLOCCATO : la finestra copre l'intero desktop (le zone vuote restano
 //**               trasparenti ai click); gli MFD si spostano e si
 //**               ridimensionano con il mouse, con le linee guida verdi e
 //**               l'aggancio magnetico (vedi Holo.Widget). Spostare un MFD porta
 //**               il layout a "Personalizzato"; le posizioni e le dimensioni
 //**               vengono salvate nel .ini quando si blocca il layout.
-//** Si passa da una modalita' all'altra con il pulsante "Sblocca layout" /
-//** "Blocca layout" della barra o con il tasto rapido globale Ctrl+Alt+F8
+//** Si blocca con il pulsante "Blocca layout" della barra, si sblocca con il
+//** doppio click sull'icona nella tray; in entrambi i sensi funziona anche
+//** il tasto rapido globale Ctrl+Alt+F8
 //** (diverso da quelli di HoloInput, cosi' i due programmi possono girare
 //** insieme). Si parte sempre bloccati.
 //**
@@ -45,7 +52,9 @@
 //** Primo avvio: se la configurazione del gioco non e' ancora stata fatta,
 //** RunGameSetup cerca Star Citizen sul disco e propone di aggiungere a
 //** user.cfg le righe che attivano la telemetria (vedi Holo.GameSetup); il
-//** pulsante "Gioco" della barra la ripete in qualsiasi momento.
+//** pulsante "Gioco" della barra la ripete in qualsiasi momento. Viene
+//** riproposta una volta anche a chi l'aveva gia' fatta quando servono righe
+//** nuove (GAME_SETUP_VERSION, es. i dati delle prestazioni).
 //**
 //** Primo avvio (file .ini assente, oppure opzione "FirstBoot" da riga di
 //** comando): RunFirstBoot esegue la configurazione del gioco e poi crea un
@@ -65,7 +74,7 @@ unit Holo.Main;
 interface
 
 uses
-    Winapi.Windows, Winapi.Messages,
+    Winapi.Windows, Winapi.Messages, Winapi.ShellAPI,
     System.SysUtils, System.Types, System.UITypes, System.Classes, System.Math,
     System.Diagnostics,
     FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.Layouts, FMX.Dialogs,
@@ -87,6 +96,7 @@ type
         dFLastTime: Double;
         oFStore: TTelemetryStore;
         oFClient: TThread;          // thread della telemetria (TTelemetryClient) o dei dati simulati
+        oFUpdateThread: TThread;    // controllo degli aggiornamenti in corso (nil = nessuno)
         bFTestApp: Boolean;         // opzione TestApp: dati simulati (Holo.TestData)
         bFFirstBoot: Boolean;       // primo avvio (.ini assente) o opzione FirstBoot
         iFSequence: Int64;          // numero dell'ultimo pacchetto letto dal deposito
@@ -101,7 +111,12 @@ type
         bFDialogOpen: Boolean;      // finestra della configurazione del gioco o Setup aperti
         bFLocked: Boolean;          // layout bloccato (overlay trasparente ai click)
         bFDirty: Boolean;           // posizioni, dimensioni o pagine da salvare nel .ini
-        hFHotkeyWnd: HWND;          // finestra nascosta che riceve il tasto rapido globale
+        hFHotkeyWnd: HWND;          // finestra nascosta che riceve il tasto rapido globale e l'icona della tray
+        rFTray: TNotifyIconData;    // icona nella barra delle notifiche (layout bloccato)
+        bFTrayShown: Boolean;       // icona della tray presente
+        bFFormAppWnd: Boolean;      // il form aveva WS_EX_APPWINDOW prima del blocco
+        bFAppAppWnd: Boolean;       // la finestra dell'applicazione FMX aveva WS_EX_APPWINDOW
+        iFTaskbarCreatedMsg: UINT;  // messaggio "TaskbarCreated" (Esplora risorse riavviato: rimettere l'icona)
         bFHotkeyOk: Boolean;        // tasto rapido Ctrl+Alt+F8 registrato
         rFFormOrigin: TPointF;
         bFShownOnce: Boolean;
@@ -136,6 +151,11 @@ type
         procedure MfdResized(oSender: TObject);
         procedure MfdPageChanged(oSender: TObject);
         procedure HotkeyWndProc(var rAMsg: TMessage);
+        procedure UpdateTrayIcon;
+        procedure RemoveTrayIcon;
+        procedure ShowTaskbarButton(hAWindow: HWND; bAShow: Boolean);
+        procedure SetTaskbarHidden(hAWindow: HWND; bAHide: Boolean; var bAHadAppWindow: Boolean);
+        procedure SetTrayTip(const sAText: string);
         procedure TimerTick(oSender: TObject);
         procedure BtnSetupClick(oSender: TObject);
         procedure BtnGameClick(oSender: TObject);
@@ -156,6 +176,7 @@ implementation
 {$R *.fmx}
 
 uses
+    Winapi.ActiveX, Winapi.ShlObj,
     Holo.Lang, Holo.Dialog, Holo.GameSetup, Holo.TestData, Holo.Setup, Holo.Disclaimer, Holo.About;
 
 var
@@ -167,6 +188,8 @@ type
     TWidgetLine = TArray<Integer>;
 
 const
+    /// Classe COM della barra delle applicazioni (ITaskbarList).
+    TASKBAR_LIST_CLSID: TGUID = '{56FDF344-FD6D-11D0-958A-006097C9A090}';
     TOOLBAR_H = 30;
     TOOLBAR_W = 720;
     CREDITS_GAP = 4;          // spazio tra i pulsanti e l'etichetta dei crediti
@@ -175,10 +198,15 @@ const
     CREDITS_TEXT = 'HOLOTELEMETRY by CITIZEN GATTOMATTO';
     /// senza pacchetti da questo tempo (ms) i widget mostrano "nessun dato"
     STALE_MS = 3000;
+    /// in chiusura: attesa massima (ms) della fine del controllo degli aggiornamenti in corso
+    UPDATE_EXIT_WAIT_MS = 3000;
     /// tasto rapido globale: Ctrl+Alt+F8 blocca / sblocca il layout
     HK_LOCK = 1;
     HK_LOCK_KEY = VK_F8;
     MOD_NOREPEAT_FLAG = $4000;   // MOD_NOREPEAT: tenendo premuto il tasto non si ripete
+    /// icona nella barra delle notifiche: messaggio con cui Windows avvisa dei click, Id dell'icona
+    WM_HOLO_TRAY = WM_USER + 101;
+    TRAY_ICON_ID = 1;
 
 //***********************************************************************************************************
 //***********************************************************************************************************
@@ -187,14 +215,15 @@ const
 //** Parametri di ingresso: AOwner: TComponent
 //** Parametri di uscita: nuova istanza della classe
 //** Scopo: Inizializzare l'applicazione.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: legge il .ini (se esiste), carica la lingua e le
 //** eventuali correzioni dei numeri dei campi (HoloTelemetry.campi.ini),
 //** crea il deposito della telemetria, costruisce l'interfaccia, applica la
 //** configurazione (che crea gli MFD) con il layout bloccato se e' attiva
 //** l'opzione "Avvia bloccato" (bStartLocked), altrimenti sbloccato, registra il
-//** tasto rapido Ctrl+Alt+F8 (finestra nascosta che riceve WM_HOTKEY), avvia
+//** tasto rapido Ctrl+Alt+F8 (finestra nascosta che riceve WM_HOTKEY e i click
+//** sull'icona della tray, mostrata se si parte bloccati), avvia
 //** il timer (~60 fps) e il thread della telemetria (con l'opzione TestApp
 //** quello dei dati simulati).
 //** Mette in coda RunStartup: avviso legale (se non ancora accettato), primo
@@ -231,6 +260,9 @@ begin
     hFHotkeyWnd := AllocateHWnd(HotkeyWndProc);
     bFHotkeyOk := RegisterHotKey(hFHotkeyWnd, HK_LOCK, MOD_CONTROL or MOD_ALT or MOD_NOREPEAT_FLAG,
         HK_LOCK_KEY);
+    // icona nella tray quando il layout e' bloccato (anche all'avvio con "Avvia bloccato")
+    iFTaskbarCreatedMsg := RegisterWindowMessage('TaskbarCreated');
+    UpdateTrayIcon;
 
     rFClock := TStopwatch.StartNew;
     dFLastTime := 0;
@@ -259,27 +291,48 @@ end;
 //** Parametri di uscita: nessuno
 //** Scopo: Chiudere l'applicazione: salvare le modifiche in sospeso, fermare il thread della
 //**        telemetria e liberare gli MFD.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: se ci sono posizioni, dimensioni o pagine non ancora
 //** salvate (bFDirty) le scrive nel .ini senza messaggi (in chiusura un
-//** errore viene ignorato); rilascia il tasto rapido e la sua finestra. Il
+//** errore viene ignorato); toglie l'icona della tray e rilascia il tasto
+//** rapido e la sua finestra. Il
 //** thread va fermato prima di liberare il deposito in cui scrive; il
 //** contenitore degli MFD va liberato prima di inherited, che distrugge i
 //** controlli della finestra a cui gli MFD sono agganciati.
+//** Se il controllo degli aggiornamenti e' ancora in corso (richiesta HTTPS
+//** in un thread) lo aspetta al massimo UPDATE_EXIT_WAIT_MS: un thread
+//** ancora attivo mentre il programma libera le sue unit potrebbe usare
+//** memoria gia' liberata. Se non finisce in tempo si libera da solo.
 //***********************************************************************************************************
 //***********************************************************************************************************
 destructor TfrmMain.Destroy;
+var
+    iStart: UInt64;
 begin
     bGMainClosing := True;
     if oFTimer <> nil then
         oFTimer.Enabled := False;
+    if oFUpdateThread <> nil then
+    begin
+        iStart := TThread.GetTickCount64;
+        while not oFUpdateThread.Finished and (TThread.GetTickCount64 - iStart < UPDATE_EXIT_WAIT_MS) do
+            Sleep(20);
+        if oFUpdateThread.Finished then
+            FreeAndNil(oFUpdateThread)
+        else
+        begin
+            oFUpdateThread.FreeOnTerminate := True;
+            oFUpdateThread := nil;
+        end;
+    end;
     if bFDirty and (oFConfig <> nil) then
     try
         oFConfig.SaveToFile(TAppConfig.sDefaultFileName);
     except
         // in chiusura un errore di scrittura non si segnala
     end;
+    RemoveTrayIcon;
     if hFHotkeyWnd <> 0 then
     begin
         if bFHotkeyOk then
@@ -480,19 +533,21 @@ end;
 //** Parametri di ingresso: iAEntry: Integer
 //** Parametri di uscita: Result: TSizeF
 //** Scopo: Dimensioni di partenza dell'MFD in posizione iAEntry dell'elenco.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: quelle salvate nella configurazione (Larghezza /
 //** Altezza) o, se sono 0, quelle automatiche delle sue pagine nello stile
-//** scelto. Il layout Cockpit parte sempre da queste, cosi' rimpicciolire gli
-//** MFD per farli stare nello schermo non si somma da un ricalcolo all'altro.
+//** scelto (formato rettangolare: le due pagine affiancate). Il layout
+//** Cockpit parte sempre da queste, cosi' rimpicciolire gli MFD per farli
+//** stare nello schermo non si somma da un ricalcolo all'altro.
 //***********************************************************************************************************
 //***********************************************************************************************************
 function TfrmMain.rMfdBaseSize(iAEntry: Integer): TSizeF;
 var
     rNatural: TSizeF;
 begin
-    rNatural := TMfdFrame.rNaturalSizeOf(oFConfig.aMfds[iAEntry].aPages, oFConfig.eWidgetStyle);
+    rNatural := TMfdFrame.rNaturalSizeOf(oFConfig.aMfds[iAEntry].aPages, oFConfig.eWidgetStyle,
+        oFConfig.aMfds[iAEntry].bDouble);
     Result := rNatural;
     if oFConfig.aMfds[iAEntry].iW > 0 then
         Result.Width := oFConfig.aMfds[iAEntry].iW;
@@ -507,7 +562,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Calcolare posizione e dimensioni di MFD, barra e finestra.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento (area di lavoro dello schermo scelto per gli MFD, senza la
 //** barra di Windows):
@@ -936,7 +991,10 @@ begin
             oFConfig.aMfds[iEntry].iY := Round(aRects[iFrame].Top);
         end;
 
+    // da bloccato la barra e' nascosta (icona nella tray): la finestra copre solo gli MFD
     rUnion := rBarRect;
+    if bFLocked and (Length(aRects) > 0) then
+        rUnion := aRects[0];
     for iFrame := 0 to High(aRects) do
         rUnion := TRectF.Union(rUnion, aRects[iFrame]);
     if bFLocked then
@@ -968,7 +1026,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Applicare gli stili Win32 dell'overlay.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: in modalita' bloccata aggiunge WS_EX_NOACTIVATE (il gioco
 //** non perde il fuoco) e WS_EX_TRANSPARENT (i click attraversano la
@@ -977,6 +1035,10 @@ end;
 //** finestra riceve i click. In modalita' sbloccata li rimuove entrambi (gli
 //** MFD si trascinano). La trasparenza per-pixel e' gestita da FMX
 //** (Transparency = True nel .fmx).
+//** Da bloccata toglie l'applicazione dalla barra delle applicazioni e da
+//** Alt+Tab (SetTaskbarHidden) sia per il form sia per la finestra nascosta
+//** dell'applicazione FMX (ApplicationHWND), che e' quella che possiede il
+//** pulsante: resta solo l'icona nella tray. Da sbloccata li rimette.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.ApplyWindowStyles;
@@ -999,6 +1061,94 @@ begin
     end;
     if iNewExStyle <> iExStyle then
         SetWindowLongPtr(hWindow, GWL_EXSTYLE, iNewExStyle);
+    SetTaskbarHidden(hWindow, bFLocked, bFFormAppWnd);
+    SetTaskbarHidden(ApplicationHWND, bFLocked, bFAppAppWnd);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.SetTaskbarHidden
+//** Parametri di ingresso: hAWindow: HWND; bAHide: Boolean; var bAHadAppWindow: Boolean
+//** Parametri di uscita: bAHadAppWindow (se la finestra aveva WS_EX_APPWINDOW)
+//** Scopo: Togliere o rimettere una finestra nella barra delle applicazioni e in Alt+Tab.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: per nascondere aggiunge WS_EX_TOOLWINDOW e toglie
+//** WS_EX_APPWINDOW (ricordando se c'era); per rimettere fa il contrario.
+//** Se lo stile cambia e la finestra e' visibile aggiorna subito la barra
+//** (ShowTaskbarButton); il pulsante viene rimesso solo alle finestre che lo
+//** avrebbero normalmente (WS_EX_APPWINDOW o senza finestra proprietaria).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.SetTaskbarHidden(hAWindow: HWND; bAHide: Boolean; var bAHadAppWindow: Boolean);
+var
+    iExStyle, iNewExStyle: NativeInt;
+begin
+    if hAWindow = 0 then
+        Exit;
+    iExStyle := GetWindowLongPtr(hAWindow, GWL_EXSTYLE);
+    if bAHide then
+    begin
+        if (iExStyle and WS_EX_APPWINDOW) <> 0 then
+            bAHadAppWindow := True;
+        iNewExStyle := (iExStyle and not NativeInt(WS_EX_APPWINDOW)) or WS_EX_TOOLWINDOW;
+    end
+    else
+    begin
+        iNewExStyle := iExStyle and not NativeInt(WS_EX_TOOLWINDOW);
+        if bAHadAppWindow then
+            iNewExStyle := iNewExStyle or WS_EX_APPWINDOW;
+        bAHadAppWindow := False;
+    end;
+    if iNewExStyle = iExStyle then
+        Exit;
+    SetWindowLongPtr(hAWindow, GWL_EXSTYLE, iNewExStyle);
+    if not IsWindowVisible(hAWindow) then
+        Exit;
+    if bAHide then
+        ShowTaskbarButton(hAWindow, False)
+    else if ((iNewExStyle and WS_EX_APPWINDOW) <> 0) or (GetWindow(hAWindow, GW_OWNER) = 0) then
+        ShowTaskbarButton(hAWindow, True);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.ShowTaskbarButton
+//** Parametri di ingresso: hAWindow: HWND; bAShow: Boolean
+//** Parametri di uscita: nessuno
+//** Scopo: Mostrare o togliere subito il pulsante della finestra nella barra delle applicazioni.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: cambiare WS_EX_TOOLWINDOW su una finestra gia' visibile
+//** non aggiorna da solo la barra delle applicazioni: si usa ITaskbarList
+//** (AddTab / DeleteTab). COM viene inizializzato se il thread non lo e'
+//** ancora (e rilasciato alla fine). Se l'interfaccia non e' disponibile non
+//** fa nulla (il pulsante si aggiorna al prossimo cambio di stato della
+//** finestra).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.ShowTaskbarButton(hAWindow: HWND; bAShow: Boolean);
+var
+    oTaskbar: ITaskbarList;
+    bComInit: Boolean;
+begin
+    bComInit := Succeeded(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
+    try
+        if Succeeded(CoCreateInstance(TASKBAR_LIST_CLSID, nil, CLSCTX_INPROC_SERVER, ITaskbarList,
+            oTaskbar)) and Succeeded(oTaskbar.HrInit) then
+        begin
+            if bAShow then
+                oTaskbar.AddTab(hAWindow)
+            else
+                oTaskbar.DeleteTab(hAWindow);
+        end;
+        oTaskbar := nil;
+    finally
+        if bComInit then
+            CoUninitialize;
+    end;
 end;
 
 //***********************************************************************************************************
@@ -1008,7 +1158,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Seguire il mouse sopra la barra comandi e i tasti di cambio pagina degli MFD.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: a ogni tick controlla (coordinate FMX, quindi corrette
 //** anche con lo zoom di Windows) se il mouse e' sopra la barra e sopra
@@ -1038,7 +1188,7 @@ begin
         if eButton <> pbNone then
             bOverPage := True;
     end;
-    if Visible and not bFDialogOpen then
+    if Visible and oFToolbar.Visible and not bFDialogOpen then
     begin
         rBarRect := oFToolbar.AbsoluteRect;
         rBarRect.Inflate(4, 4);
@@ -1135,12 +1285,13 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Aggiornare testi e trasparenza della barra comandi.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: i testi vengono riscritti solo se cambiano (ogni scrittura
 //** ridisegna il pulsante); il pulsante del layout dice "Sblocca layout"
 //** (evidenziato) da bloccato e "Blocca layout" da sbloccato. La barra e'
-//** semitrasparente finche' il mouse non ci passa sopra.
+//** semitrasparente finche' il mouse non ci passa sopra. Da bloccato la
+//** barra e' nascosta e lo stato va nel suggerimento dell'icona della tray.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.UpdateToolbar;
@@ -1167,6 +1318,10 @@ begin
     if oFStatus.sText <> sText then
         oFStatus.sText := sText;
     oFStatus.bHighlight := bFLocked and (oFStore.eState = csStreaming) and not bFStale;
+    // da bloccato la barra e' nascosta: lo stato va nel suggerimento dell'icona della tray
+    if bFLocked then
+        SetTrayTip('HoloTelemetry  ' + #$00B7 + '  ' + sText + sLineBreak +
+            sTr('main.tray.unlock', 'Doppio click per sbloccare il layout'));
     if bFToolbarHot then
         oFToolbar.Opacity := 1
     else
@@ -1567,20 +1722,29 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Controllare in background se su GitHub c'e' una nuova versione.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: la richiesta a GitHub (con le novita' della nuova
 //** versione) gira in un thread, cosi' l'overlay non si blocca; il risultato
 //** torna nel thread principale (UpdateFound) solo se la richiesta e'
-//** riuscita. Gli errori di rete vengono ignorati in silenzio.
+//** riuscita. Gli errori di rete vengono ignorati in silenzio. Il thread
+//** non si libera da solo (oFUpdateThread): in chiusura Destroy ne aspetta
+//** la fine; se ne e' gia' in corso uno non ne parte un altro.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.StartUpdateCheck;
 var
     sCurrent: string;
 begin
+    // un controllo alla volta; quello finito si libera qui
+    if oFUpdateThread <> nil then
+    begin
+        if not oFUpdateThread.Finished then
+            Exit;
+        FreeAndNil(oFUpdateThread);
+    end;
     sCurrent := sAppVersion;   // letta qui, nel thread principale
-    TThread.CreateAnonymousThread(
+    oFUpdateThread := TThread.CreateAnonymousThread(
         procedure
         var
             rInfo: TUpdateInfo;
@@ -1593,7 +1757,10 @@ begin
                         if not bGMainClosing then
                             UpdateFound(rInfo, False);
                     end);
-        end).Start;
+        end);
+    // lo libera la finestra principale (Destroy), che in chiusura ne aspetta la fine
+    oFUpdateThread.FreeOnTerminate := False;
+    oFUpdateThread.Start;
 end;
 
 //***********************************************************************************************************
@@ -1783,11 +1950,13 @@ end;
 //** Parametri di ingresso: bAValue: Boolean
 //** Parametri di uscita: nessuno
 //** Scopo: Passare tra layout bloccato e sbloccato.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
-//** Funzionamento: aggiorna gli MFD (modificabili o no), la barra, la
-//** geometria della finestra (tutto il desktop da sbloccato) e gli stili;
-//** quando si blocca salva nel .ini posizioni, dimensioni e pagine cambiate.
+//** Funzionamento: aggiorna gli MFD (modificabili o no), la barra e l'icona
+//** della tray (da bloccato la barra sparisce e c'e' l'icona, da sbloccato
+//** il contrario: UpdateTrayIcon), la geometria della finestra (tutto il
+//** desktop da sbloccato) e gli stili; quando si blocca salva nel .ini
+//** posizioni, dimensioni e pagine cambiate.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.SetLocked(bAValue: Boolean);
@@ -1803,6 +1972,7 @@ begin
         SaveConfig;
         bFDirty := False;
     end;
+    UpdateTrayIcon;
     LayoutWidgets;
     UpdateToolbar;
     ApplyWindowStyles;
@@ -1935,13 +2105,17 @@ end;
 //** Nome procedura: TfrmMain.HotkeyWndProc
 //** Parametri di ingresso: rAMsg: TMessage (var)
 //** Parametri di uscita: rAMsg: TMessage (var)
-//** Scopo: Ricevere il tasto rapido globale Ctrl+Alt+F8 (blocca / sblocca il layout).
-//** Data Ultima Modifica: 28/11/2026
+//** Scopo: Ricevere il tasto rapido globale Ctrl+Alt+F8 (blocca / sblocca il layout) e i click
+//**        sull'icona della tray.
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: finestra di servizio nascosta (AllocateHWnd) registrata
 //** con RegisterHotKey; il cambio di modalita' viene messo in coda e
-//** ignorato mentre e' aperta una finestra di dialogo. Gli altri messaggi
-//** vanno a DefWindowProc.
+//** ignorato mentre e' aperta una finestra di dialogo. Il doppio click
+//** sull'icona della tray (WM_HOLO_TRAY) sblocca il layout, sempre in coda e
+//** non con una finestra di dialogo aperta; se Esplora risorse viene
+//** riavviato (messaggio TaskbarCreated) l'icona viene rimessa. Gli altri
+//** messaggi vanno a DefWindowProc.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.HotkeyWndProc(var rAMsg: TMessage);
@@ -1957,8 +2131,128 @@ begin
                 end);
         rAMsg.Result := 0;
     end
+    else if rAMsg.Msg = WM_HOLO_TRAY then
+    begin
+        if UINT(rAMsg.LParam) = WM_LBUTTONDBLCLK then
+            TThread.ForceQueue(nil,
+                procedure
+                begin
+                    if not bGMainClosing and not bFDialogOpen then
+                        SetLocked(False);
+                end);
+        rAMsg.Result := 0;
+    end
+    else if (iFTaskbarCreatedMsg <> 0) and (UINT(rAMsg.Msg) = iFTaskbarCreatedMsg) then
+    begin
+        // Esplora risorse riavviato: le icone della tray sono sparite, va rimessa
+        if bFTrayShown then
+        begin
+            bFTrayShown := False;
+            UpdateTrayIcon;
+        end;
+        rAMsg.Result := 0;
+    end
     else
         rAMsg.Result := DefWindowProc(hFHotkeyWnd, rAMsg.Msg, rAMsg.WParam, rAMsg.LParam);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.UpdateTrayIcon
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Con il layout bloccato mostrare l'icona nella barra delle notifiche e nascondere la barra
+//**        comandi, da sbloccato il contrario.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: da bloccato la barra comandi viene nascosta e, se non
+//** c'e' gia', l'icona viene aggiunta alla tray (Shell_NotifyIcon) con
+//** l'icona dell'applicazione (MAINICON, nella misura piccola di Windows);
+//** il suggerimento con lo stato lo aggiorna UpdateToolbar (SetTrayTip). I
+//** click arrivano alla finestra nascosta hFHotkeyWnd come WM_HOLO_TRAY.
+//** Da sbloccato l'icona viene tolta e la barra torna visibile. Senza la
+//** finestra nascosta (non ancora creata) cambia solo la barra.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.UpdateTrayIcon;
+begin
+    if oFToolbar <> nil then
+        oFToolbar.Visible := not bFLocked;
+    if not bFLocked then
+    begin
+        RemoveTrayIcon;
+        Exit;
+    end;
+    if bFTrayShown or (hFHotkeyWnd = 0) then
+        Exit;
+    FillChar(rFTray, SizeOf(rFTray), 0);
+    rFTray.cbSize := SizeOf(rFTray);
+    rFTray.Wnd := hFHotkeyWnd;
+    rFTray.uID := TRAY_ICON_ID;
+    rFTray.uFlags := NIF_ICON or NIF_MESSAGE or NIF_TIP;
+    rFTray.uCallbackMessage := WM_HOLO_TRAY;
+    rFTray.hIcon := LoadImage(HInstance, 'MAINICON', IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    StrPLCopy(rFTray.szTip, sTr('main.tray.tip', 'HoloTelemetry - doppio click per sbloccare'),
+        Length(rFTray.szTip) - 1);
+    bFTrayShown := Shell_NotifyIcon(NIM_ADD, @rFTray);
+    if not bFTrayShown and (rFTray.hIcon <> 0) then
+    begin
+        DestroyIcon(rFTray.hIcon);
+        rFTray.hIcon := 0;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.RemoveTrayIcon
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Togliere l'icona dalla barra delle notifiche e liberarne l'immagine.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.RemoveTrayIcon;
+begin
+    if bFTrayShown then
+    begin
+        Shell_NotifyIcon(NIM_DELETE, @rFTray);
+        bFTrayShown := False;
+    end;
+    if rFTray.hIcon <> 0 then
+    begin
+        DestroyIcon(rFTray.hIcon);
+        rFTray.hIcon := 0;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.SetTrayTip
+//** Parametri di ingresso: sAText: string
+//** Parametri di uscita: nessuno
+//** Scopo: Aggiornare il suggerimento dell'icona della tray (stato della telemetria).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: lo cambia solo se il testo e' diverso da quello
+//** attuale (taglia alla misura del campo di Windows, 127 caratteri).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.SetTrayTip(const sAText: string);
+var
+    sTip: string;
+begin
+    if not bFTrayShown then
+        Exit;
+    sTip := Copy(sAText, 1, Length(rFTray.szTip) - 1);
+    if sTip = string(rFTray.szTip) then
+        Exit;
+    StrPLCopy(rFTray.szTip, sTip, Length(rFTray.szTip) - 1);
+    rFTray.uFlags := NIF_TIP;
+    Shell_NotifyIcon(NIM_MODIFY, @rFTray);
 end;
 
 //***********************************************************************************************************

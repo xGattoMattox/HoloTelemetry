@@ -4,7 +4,7 @@
 //** Nome unit: Holo.Widget
 //** Scopo: Widget della telemetria (pagine), MFD che li contengono, registro delle classi e
 //**        contenitore degli MFD creati a runtime.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento:
 //**   TTelemetryWidget  contenuto di un widget, cioe' una PAGINA di un MFD.
@@ -71,6 +71,19 @@
 //**                     cliccabile la loro zona quando il mouse ci passa
 //**                     sopra) e sbloccato: un click cambia pagina, un
 //**                     trascinamento che parte dal tasto sposta l'MFD.
+//**   Formato           un MFD singolo puo' essere quadrato (classico) o
+//**                     rettangolare (MFD doppio, bDouble): una sola cornice
+//**                     larga il doppio con due schermi affiancati, ognuno
+//**                     grande come quello di un MFD singolo, che mostrano
+//**                     insieme le due pagine (la prima a sinistra). Fra i due
+//**                     schermi c'e' un divisorio (MFD_DOUBLE_GAP, nervatura e
+//**                     due viti; nello stile pannello una linea); non ci sono
+//**                     tasti di pagina e il LED resta al centro in basso,
+//**                     acceso se almeno una delle due pagine ha i dati.
+//**                     Ogni meta' ha titolo, stato, lampeggio, attenuazione e
+//**                     scritta "senza dati" della sua pagina: per disegnarle
+//**                     Paint imposta iFHalf e rScreenRect / oActivePage
+//**                     restituiscono lo schermo e la pagina di quella meta'.
 //**   Visibilita'       "sempre visibile": l'MFD c'e' sempre; senza dati
 //**                     cornice e contenuto si attenuano (MFD_DIM_ALPHA) e
 //**                     sopra compare, a piena luminosita', una scritta che
@@ -155,6 +168,8 @@ const
     PANEL_NAV_H = 24;        // stile pannello, piu' pagine: fascia in basso con i tasti di pagina
     PANEL_NAV_BTN_W = 44;
     PANEL_NAV_BTN_H = 16;
+    MFD_DOUBLE_GAP = 26;     // stile MFD, formato rettangolare: spazio fra i due schermi (divisorio)
+    PANEL_DOUBLE_GAP = 12;   // stile pannello, formato rettangolare: spazio fra le due meta'
     MFD_SCALE_MIN = 0.25;    // scala minima e massima dell'MFD rispetto alle sue dimensioni automatiche
     MFD_SCALE_MAX = 8;
     RESIZE_BORDER = 8;       // pixel lungo la cornice che afferrano il ridimensionamento
@@ -306,7 +321,10 @@ type
         eFVisibility: TWidgetVisibility;
         eFStyle: TWidgetStyle;
         dFShow: Single;                     // visibilita' attuale: 1 = visibile, 0 = nascosto
-        dFLit: Single;                      // luminosita' attuale: 1 = normale, MFD_DIM_ALPHA = senza dati
+        aFLit: array[0..1] of Single;       // luminosita' attuale dello schermo (MFD doppio: sinistro /
+                                            // destro): 1 = normale, MFD_DIM_ALPHA = senza dati
+        bFDouble: Boolean;                  // formato rettangolare: le due pagine affiancate
+        iFHalf: Integer;                    // meta' in disegno dell'MFD doppio (0 / 1), -1 = tutto l'MFD
         bFEditMode, bFDragging, bFResizing: Boolean;
         bFOutline: Boolean;                 // disegnato come solo contorno (gruppo che si sposta)
         eFHotButton: TPageButton;           // tasto di pagina sotto il mouse
@@ -327,12 +345,16 @@ type
         mFOnPageChanged: TNotifyEvent;
         bFGripRight: Boolean;               // stile corazzato: maniglia a destra (False: a sinistra)
         procedure SetGripRight(bAValue: Boolean);
+        procedure SetDouble(bAValue: Boolean);
         function bMulti: Boolean;
         class function rFrameSize(dADesignW, dADesignH: Single; iAPages: Integer;
-            eAStyle: TWidgetStyle): TSizeF;
+            eAStyle: TWidgetStyle; bADouble: Boolean = False): TSizeF;
         function rNaturalSize: TSizeF;
         function dFrameScale: Single;
         function rLayoutRect: TRectF;
+        function rFullScreenRect: TRectF;
+        function dDoubleGap: Single;
+        function rHalfRect(iAHalf: Integer): TRectF;
         function rScreenRect: TRectF;
         function rContentRect: TRectF;
         function dPageBarY: Single;
@@ -354,6 +376,8 @@ type
         procedure PaintHazard(const rABody: TRectF; dAOpacity: Single);
         procedure PaintArmoredScreen(const rAScreen: TRectF; dAOpacity: Single);
         procedure PaintArmoredButton(const rARect: TRectF; bADown: Boolean; dAOpacity: Single);
+        procedure PaintScreenWell(const rAScreen: TRectF; dAOpacity: Single);
+        procedure PaintDoubleDivider(dAOpacity: Single);
         procedure PaintMfdGlass(dAOpacity: Single);
         procedure PaintHeader(dAOpacity: Single);
         procedure PaintPage(dAOpacity: Single);
@@ -391,8 +415,10 @@ type
     public
         constructor Create(AOwner: TComponent); override;
         destructor Destroy; override;
-        /// Dimensioni automatiche di un MFD con le pagine aAPages nello stile eAStyle.
-        class function rNaturalSizeOf(const aAPages: TArray<string>; eAStyle: TWidgetStyle): TSizeF;
+        /// Dimensioni automatiche di un MFD con le pagine aAPages nello stile eAStyle (bADouble: formato
+        /// rettangolare, con le due pagine affiancate).
+        class function rNaturalSizeOf(const aAPages: TArray<string>; eAStyle: TWidgetStyle;
+            bADouble: Boolean = False): TSizeF;
         /// Aggiunge una pagina del tipo sAClassId; False se la classe non e' registrata.
         function bAddPage(const sAClassId: string): Boolean;
         procedure SetColors(const rAColors: TSkinColors);
@@ -417,6 +443,9 @@ type
         property bEditMode: Boolean read bFEditMode write SetEditMode;
         /// Stile corazzato: maniglia sul lato destro (MFD nella meta' sinistra dello schermo) o sinistro.
         property bGripRight: Boolean read bFGripRight write SetGripRight;
+        /// Formato rettangolare (MFD doppio): le due pagine affiancate e visibili insieme. Vale solo con
+        /// esattamente due pagine: va impostato dopo averle aggiunte.
+        property bDouble: Boolean read bFDouble write SetDouble;
         property dShowAlpha: Single read dFShow;
         /// Chiamato al termine di uno spostamento fatto con il mouse.
         property mOnMoved: TNotifyEvent read mFOnMoved write mFOnMoved;
@@ -1884,7 +1913,7 @@ end;
 //** Parametri di ingresso: AOwner: TComponent
 //** Parametri di uscita: nuova istanza della classe
 //** Scopo: Creare l'MFD vuoto (senza pagine), nello stile pannello.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: l'MFD riceve il mouse (HitTest) per i tasti di pagina e,
 //** con il layout sbloccato, per spostamento e ridimensionamento; con il
@@ -1906,7 +1935,9 @@ begin
     iFPage := 0;
     iFIndex := -1;
     dFShow := 1;
-    dFLit := 1;
+    aFLit[0] := 1;
+    aFLit[1] := 1;
+    iFHalf := -1;
 end;
 
 //***********************************************************************************************************
@@ -1916,16 +1947,21 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Liberare le pagine dell'MFD e dimenticare gli altri MFD del gruppo magnetico.
-//** Data Ultima Modifica: 29/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: la lista delle pagine ne e' proprietaria: liberandola si
 //** liberano tutti i widget dell'MFD (uno per un MFD singolo, tutti per un
 //** multiplo). I riferimenti agli MFD del gruppo (usati solo durante uno
 //** spostamento) vengono azzerati: l'MFD non e' proprietario degli altri.
+//** Prima l'MFD viene staccato dal contenitore, cosi' non viene piu'
+//** disegnato; Paint, Tick e rNaturalSize non fanno nulla senza pagine.
 //***********************************************************************************************************
 //***********************************************************************************************************
 destructor TMfdFrame.Destroy;
 begin
+    // staccato dal contenitore non viene piu' disegnato mentre le pagine vengono liberate
+    Parent := nil;
+    bFDouble := False;
     aFGroup := nil;
     aFGroupStart := nil;
     aFFollowX := nil;
@@ -1938,22 +1974,34 @@ end;
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
 //** Nome funzione: TMfdFrame.rFrameSize
-//** Parametri di ingresso: dADesignW, dADesignH: Single; iAPages: Integer; eAStyle: TWidgetStyle
+//** Parametri di ingresso: dADesignW, dADesignH: Single; iAPages: Integer; eAStyle: TWidgetStyle;
+//**                        bADouble: Boolean
 //** Parametri di uscita: Result: TSizeF
 //** Scopo: Dimensioni di un MFD il cui contenuto misura dADesignW x dADesignH, con iAPages pagine.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: aggiunge al contenuto margini e titolo e, nello stile
 //** MFD, la cornice (piu' alta in basso se le pagine sono piu' di una);
 //** nello stile pannello con piu' pagine aggiunge la fascia dei tasti.
+//** Formato rettangolare (bADouble): due schermi affiancati, ognuno largo
+//** come quello di un MFD singolo, con lo spazio del divisorio fra loro;
+//** l'altezza e' quella di un MFD singolo (non ci sono tasti di pagina).
 //***********************************************************************************************************
 //***********************************************************************************************************
 class function TMfdFrame.rFrameSize(dADesignW, dADesignH: Single; iAPages: Integer;
-    eAStyle: TWidgetStyle): TSizeF;
+    eAStyle: TWidgetStyle; bADouble: Boolean): TSizeF;
 var
     dWidth, dHeight: Single;
 begin
     dWidth := dADesignW + 2 * CONTENT_SIDE;
+    if bADouble then
+    begin
+        if eAStyle in MFD_LOOK then
+            dWidth := 2 * dWidth + MFD_DOUBLE_GAP
+        else
+            dWidth := 2 * dWidth + PANEL_DOUBLE_GAP;
+        iAPages := 1;
+    end;
     dHeight := dADesignH + HEADER_H + CONTENT_TOP + CONTENT_BOTTOM;
     if eAStyle in MFD_LOOK then
     begin
@@ -1972,17 +2020,20 @@ end;
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
 //** Nome funzione: TMfdFrame.rNaturalSizeOf
-//** Parametri di ingresso: aAPages: TArray<string>; eAStyle: TWidgetStyle
+//** Parametri di ingresso: aAPages: TArray<string>; eAStyle: TWidgetStyle; bADouble: Boolean
 //** Parametri di uscita: Result: TSizeF
 //** Scopo: Dimensioni automatiche di un MFD con le pagine indicate.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: prende la larghezza e l'altezza maggiori fra le aree di
 //** progetto delle pagine (classi sconosciute escluse; nessuna pagina valida
 //** = quelle della classe base) e vi aggiunge cornice e titolo (rFrameSize).
+//** Il formato rettangolare (bADouble) vale solo con due pagine valide,
+//** come in SetDouble.
 //***********************************************************************************************************
 //***********************************************************************************************************
-class function TMfdFrame.rNaturalSizeOf(const aAPages: TArray<string>; eAStyle: TWidgetStyle): TSizeF;
+class function TMfdFrame.rNaturalSizeOf(const aAPages: TArray<string>; eAStyle: TWidgetStyle;
+    bADouble: Boolean): TSizeF;
 var
     oClass: TTelemetryWidgetClass;
     rDesign: TSizeF;
@@ -2009,7 +2060,7 @@ begin
         dWidth := rDesign.Width;
         dHeight := rDesign.Height;
     end;
-    Result := rFrameSize(dWidth, dHeight, iPages, eAStyle);
+    Result := rFrameSize(dWidth, dHeight, iPages, eAStyle, bADouble and (iPages = 2));
 end;
 
 //***********************************************************************************************************
@@ -2019,7 +2070,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: Result: TSizeF
 //** Scopo: Dimensioni automatiche di questo MFD (le sue pagine nel suo stile).
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: come rNaturalSizeOf, ma con le pagine gia' create; e'
 //** la misura a cui cornice, titolo e contenuto hanno la scala 1.
@@ -2033,6 +2084,8 @@ var
 begin
     dWidth := 0;
     dHeight := 0;
+    if oFPages = nil then
+        Exit(TTelemetryWidget.rDesignSize);
     for oPage in oFPages do
     begin
         rDesign := oPage.rDesignSize;
@@ -2045,7 +2098,7 @@ begin
         dWidth := rDesign.Width;
         dHeight := rDesign.Height;
     end;
-    Result := rFrameSize(dWidth, dHeight, oFPages.Count, eFStyle);
+    Result := rFrameSize(dWidth, dHeight, oFPages.Count, eFStyle, bFDouble);
 end;
 
 //***********************************************************************************************************
@@ -2150,12 +2203,17 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: Result: TTelemetryWidget
 //** Scopo: Pagina mostrata, nil se l'MFD non ha pagine.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: nell'MFD doppio, mentre Paint disegna una meta'
+//** (iFHalf), la pagina di quella meta'.
 //***********************************************************************************************************
 //***********************************************************************************************************
 function TMfdFrame.oActivePage: TTelemetryWidget;
 begin
-    if (iFPage >= 0) and (iFPage < oFPages.Count) then
+    if bFDouble and (iFHalf >= 0) and (iFHalf < oFPages.Count) then
+        Result := oFPages[iFHalf]
+    else if (iFPage >= 0) and (iFPage < oFPages.Count) then
         Result := oFPages[iFPage]
     else
         Result := nil;
@@ -2167,13 +2225,38 @@ end;
 //** Nome funzione: TMfdFrame.bMulti
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: Result: Boolean
-//** Scopo: True se l'MFD ha piu' pagine (tasti di cambio pagina visibili).
-//** Data Ultima Modifica: 28/11/2026
+//** Scopo: True se l'MFD ha piu' pagine da sfogliare (tasti di cambio pagina visibili).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: l'MFD doppio ha due pagine ma le mostra insieme: non e'
+//** multiplo.
 //***********************************************************************************************************
 //***********************************************************************************************************
 function TMfdFrame.bMulti: Boolean;
 begin
-    Result := oFPages.Count > 1;
+    Result := (oFPages.Count > 1) and not bFDouble;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TMfdFrame.SetDouble
+//** Parametri di ingresso: bAValue: Boolean
+//** Parametri di uscita: nessuno
+//** Scopo: Impostare il formato rettangolare (MFD doppio, due pagine affiancate) o quadrato.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: il formato rettangolare vale solo con esattamente due
+//** pagine (altrimenti resta quadrato); la pagina mostrata torna la prima.
+//** Le dimensioni non cambiano qui: le decide TMfdHost (rNaturalSizeOf).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TMfdFrame.SetDouble(bAValue: Boolean);
+begin
+    bFDouble := bAValue and (oFPages.Count = 2);
+    if bFDouble then
+        iFPage := 0;
+    Repaint;
 end;
 
 //***********************************************************************************************************
@@ -2345,27 +2428,32 @@ end;
 //** Parametri di ingresso: dADeltaT: Single; bAAnimate: Boolean
 //** Parametri di uscita: nessuno
 //** Scopo: Avanzare di un fotogramma: pagina con i dati, dissolvenza, valori animati e ridisegno.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: con "visibile se ci sono dati", se la pagina mostrata
 //** non ha dati si passa alla prima che li ha (senza ricordarla nella
 //** configurazione). La visibilita' (dFShow) va verso 1 o 0 in
 //** WIDGET_FADE_IN / WIDGET_FADE_OUT secondi (subito senza animazioni) e
 //** diventa l'opacita' dell'MFD; a 0 l'MFD e' nascosto e non viene
-//** ridisegnato. La luminosita' (dFLit) va verso MFD_DIM_ALPHA se la pagina
+//** ridisegnato. La luminosita' (aFLit) va verso MFD_DIM_ALPHA se la pagina
 //** mostrata non ha dati (anche con il layout sbloccato) o se il gioco ha il
 //** menu aperto, e verso 1 altrimenti, in WIDGET_DIM_TIME secondi (subito
 //** senza animazioni). Tutte le pagine avanzano, anche quelle non mostrate.
+//** MFD doppio: nessun cambio di pagina (sono mostrate entrambe) e ognuno
+//** dei due schermi ha la sua luminosita' (aFLit), secondo la sua pagina.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TMfdFrame.Tick(dADeltaT: Single; bAAnimate: Boolean);
 var
     dTarget, dLitTarget, dLitStep: Single;
     oPage: TTelemetryWidget;
-    iItem: Integer;
+    iItem, iHalf: Integer;
 begin
+    if oFPages = nil then
+        Exit;
     oPage := oActivePage;
-    if not bFEditMode and (eFVisibility = wvWithData) and (oPage <> nil) and not oPage.bHasData then
+    if not bFDouble and not bFEditMode and (eFVisibility = wvWithData) and (oPage <> nil) and
+        not oPage.bHasData then
         for iItem := 0 to oFPages.Count - 1 do
             if oFPages[iItem].bHasData then
             begin
@@ -2385,18 +2473,24 @@ begin
     Opacity := dFShow;
     Visible := dFShow > 0.001;
 
-    oPage := oActivePage;
-    if (oPage <> nil) and (not oPage.bHasData or oPage.bGameMenuOpen) then
-        dLitTarget := MFD_DIM_ALPHA
-    else
-        dLitTarget := 1;
     dLitStep := dADeltaT * (1 - MFD_DIM_ALPHA) / WIDGET_DIM_TIME;
-    if not bAAnimate then
-        dFLit := dLitTarget
-    else if dLitTarget > dFLit then
-        dFLit := Min(dLitTarget, dFLit + dLitStep)
-    else if dLitTarget < dFLit then
-        dFLit := Max(dLitTarget, dFLit - dLitStep);
+    for iHalf := 0 to Ord(bFDouble) do
+    begin
+        if bFDouble then
+            oPage := oFPages[iHalf]
+        else
+            oPage := oActivePage;
+        if (oPage <> nil) and (not oPage.bHasData or oPage.bGameMenuOpen) then
+            dLitTarget := MFD_DIM_ALPHA
+        else
+            dLitTarget := 1;
+        if not bAAnimate then
+            aFLit[iHalf] := dLitTarget
+        else if dLitTarget > aFLit[iHalf] then
+            aFLit[iHalf] := Min(dLitTarget, aFLit[iHalf] + dLitStep)
+        else if dLitTarget < aFLit[iHalf] then
+            aFLit[iHalf] := Max(dLitTarget, aFLit[iHalf] - dLitStep);
+    end;
 
     for oPage in oFPages do
         oPage.Advance(dADeltaT, bAAnimate);
@@ -2407,15 +2501,18 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
-//** Nome funzione: TMfdFrame.rScreenRect
+//** Nome funzione: TMfdFrame.rFullScreenRect
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: Result: TRectF
-//** Scopo: Rettangolo dello schermo (coordinate locali): dentro la cornice nello stile MFD, tutto
+//** Scopo: Rettangolo di tutto lo schermo (coordinate locali): dentro la cornice nello stile MFD, tutto
 //**        l'MFD nello stile pannello.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: nell'MFD doppio comprende i due schermi e lo spazio del
+//** divisorio fra loro (le due meta' le da' rHalfRect).
 //***********************************************************************************************************
 //***********************************************************************************************************
-function TMfdFrame.rScreenRect: TRectF;
+function TMfdFrame.rFullScreenRect: TRectF;
 var
     rLayout: TRectF;
     dBottom, dLeft, dRight: Single;
@@ -2438,6 +2535,73 @@ begin
     end
     else
         Result := rLayout;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TMfdFrame.dDoubleGap
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: Result: Single
+//** Scopo: Spazio fra i due schermi dell'MFD doppio (divisorio), nello stile attuale.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TMfdFrame.dDoubleGap: Single;
+begin
+    if eFStyle in MFD_LOOK then
+        Result := MFD_DOUBLE_GAP
+    else
+        Result := PANEL_DOUBLE_GAP;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TMfdFrame.rHalfRect
+//** Parametri di ingresso: iAHalf: Integer
+//** Parametri di uscita: Result: TRectF
+//** Scopo: Schermo di una meta' dell'MFD doppio: 0 = sinistra, 1 = destra (coordinate locali).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: le due meta' sono larghe uguali e divise dallo spazio
+//** del divisorio (dDoubleGap); anche quando l'MFD e' piu' largo del
+//** necessario restano uguali e il divisorio resta al centro.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TMfdFrame.rHalfRect(iAHalf: Integer): TRectF;
+var
+    rFull: TRectF;
+    dHalfW: Single;
+begin
+    rFull := rFullScreenRect;
+    dHalfW := Max(1, (rFull.Width - dDoubleGap) / 2);
+    Result := rFull;
+    if iAHalf = 0 then
+        Result.Right := rFull.Left + dHalfW
+    else
+        Result.Left := rFull.Right - dHalfW;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TMfdFrame.rScreenRect
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: Result: TRectF
+//** Scopo: Rettangolo dello schermo in uso (coordinate locali).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: tutto lo schermo (rFullScreenRect); nell'MFD doppio,
+//** mentre Paint disegna una meta' (iFHalf), lo schermo di quella meta'.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TMfdFrame.rScreenRect: TRectF;
+begin
+    if bFDouble and (iFHalf >= 0) then
+        Result := rHalfRect(iFHalf)
+    else
+        Result := rFullScreenRect;
 end;
 
 //***********************************************************************************************************
@@ -2614,7 +2778,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare cornice, titolo, contenuto della pagina e tasti dell'MFD.
-//** Data Ultima Modifica: 06/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: durante spostamento e ridimensionamento solo il contorno
 //** (PaintOutline). Altrimenti, dal fondo verso l'alto: cornice dello stile
@@ -2629,8 +2793,11 @@ end;
 //** perche' segnano i bordi da afferrare.
 //** Il lampeggio d'allarme della pagina tinge lo schermo sopra il fondo e
 //** sotto titolo e contenuto (PaintFlash).
+//** MFD doppio: la cornice una volta sola, poi per ogni meta' (iFHalf =
+//** 0 / 1) lampeggio, titolo, contenuto, riflesso e scritta "senza dati"
+//** della sua pagina, con la luminosita' del suo schermo (aFLit).
 //** Senza dati l'interno (schermo o fondo del pannello, titolo, contenuto,
-//** riflesso del vetro) e' disegnato con la luminosita' dFLit (MFD_DIM_ALPHA
+//** riflesso del vetro) e' disegnato con la luminosita' aFLit (MFD_DIM_ALPHA
 //** = attenuato); la cornice, i tasti e il LED restano a piena luminosita'.
 //** Sopra, a piena luminosita', la scritta che spiega perche' (PaintNoData),
 //** che compare mentre l'interno si attenua.
@@ -2639,32 +2806,53 @@ end;
 procedure TMfdFrame.Paint;
 var
     dOpacity, dScale, dLit, dLabel: Single;
+    iHalf: Integer;
     oState: TCanvasSaveState;
 begin
+    // in distruzione (pagine gia' liberate) non c'e' nulla da disegnare
+    if oFPages = nil then
+        Exit;
     if bFOutline then
     begin
         PaintOutline;
         Exit;
     end;
     dOpacity := AbsoluteOpacity;
-    dLit := dOpacity * dFLit;
-    dLabel := EnsureRange((1 - dFLit) / (1 - MFD_DIM_ALPHA), 0, 1);
     dScale := dFrameScale;
     oState := Canvas.SaveState;
     try
         Canvas.SetMatrix(TMatrix.CreateScaling(dScale, dScale) * Canvas.Matrix);
-        if eFStyle in MFD_LOOK then
-            PaintMfd(dOpacity, dLit)
-        else
-            PaintPanel(dOpacity, dLit);
-        PaintFlash(dLit);
-        PaintHeader(dLit);
-        PaintPage(dLit);
-        if eFStyle in MFD_LOOK then
-            PaintMfdGlass(dLit);
-        PaintPageBar(dOpacity);
-        if dLabel > 0.01 then
-            PaintNoData(dOpacity * dLabel);
+        iFHalf := -1;
+        try
+            if eFStyle in MFD_LOOK then
+                PaintMfd(dOpacity, dOpacity * aFLit[0])
+            else
+                PaintPanel(dOpacity, dOpacity * aFLit[0]);
+            // interno di ogni schermo (MFD doppio: una meta' alla volta)
+            for iHalf := 0 to Ord(bFDouble) do
+            begin
+                if bFDouble then
+                    iFHalf := iHalf;
+                dLit := dOpacity * aFLit[iHalf];
+                PaintFlash(dLit);
+                PaintHeader(dLit);
+                PaintPage(dLit);
+                if eFStyle in MFD_LOOK then
+                    PaintMfdGlass(dLit);
+            end;
+            iFHalf := -1;
+            PaintPageBar(dOpacity);
+            for iHalf := 0 to Ord(bFDouble) do
+            begin
+                if bFDouble then
+                    iFHalf := iHalf;
+                dLabel := EnsureRange((1 - aFLit[iHalf]) / (1 - MFD_DIM_ALPHA), 0, 1);
+                if dLabel > 0.01 then
+                    PaintNoData(dOpacity * dLabel);
+            end;
+        finally
+            iFHalf := -1;
+        end;
     finally
         Canvas.RestoreState(oState);
     end;
@@ -2730,10 +2918,12 @@ end;
 //** Parametri di ingresso: dAOpacity, dAInnerOpacity: Single (cornice e staffe / sfondo)
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare lo stile pannello: sfondo, cornice e staffe agli angoli.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: come lo stile "pannello" di HoloInput; titolo e stato li
-//** scrive PaintHeader, i tasti di pagina PaintPageBar.
+//** scrive PaintHeader, i tasti di pagina PaintPageBar. MFD doppio: il
+//** fondo di ogni meta' con la luminosita' del suo schermo (aFLit) e una
+//** linea verticale fra le due meta'.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TMfdFrame.PaintPanel(dAOpacity, dAInnerOpacity: Single);
@@ -2741,11 +2931,22 @@ const
     L = 16;
 var
     rRect, rInner: TRectF;
+    dMiddle: Single;
 begin
     rRect := rLayoutRect;
+    dMiddle := 0;
     Canvas.Fill.Kind := TBrushKind.Solid;
     Canvas.Fill.Color := rFColors.iPanelBack;
-    Canvas.FillRect(rRect, 6, 6, AllCorners, dAInnerOpacity);
+    if bFDouble then
+    begin
+        dMiddle := (rHalfRect(0).Right + rHalfRect(1).Left) / 2;
+        Canvas.FillRect(RectF(rRect.Left, rRect.Top, dMiddle, rRect.Bottom), 6, 6,
+            [TCorner.TopLeft, TCorner.BottomLeft], dAOpacity * aFLit[0]);
+        Canvas.FillRect(RectF(dMiddle, rRect.Top, rRect.Right, rRect.Bottom), 6, 6,
+            [TCorner.TopRight, TCorner.BottomRight], dAOpacity * aFLit[1]);
+    end
+    else
+        Canvas.FillRect(rRect, 6, 6, AllCorners, dAInnerOpacity);
 
     Canvas.Stroke.Kind := TBrushKind.Solid;
     Canvas.Stroke.Dash := TStrokeDash.Solid;
@@ -2775,6 +2976,13 @@ begin
     Canvas.DrawLine(PointF(rRect.Right - 1, rRect.Bottom - 1), PointF(rRect.Right - 1,
         rRect.Bottom - 1 - L), dAOpacity);
     Canvas.Stroke.Thickness := 1;
+
+    // MFD doppio: linea fra le due meta'
+    if bFDouble then
+    begin
+        Canvas.Stroke.Color := iWithAlpha(rFColors.iPrimary, $40);
+        Canvas.DrawLine(PointF(dMiddle, rRect.Top + 10), PointF(dMiddle, rRect.Bottom - 10), dAOpacity);
+    end;
 end;
 
 //***********************************************************************************************************
@@ -2784,7 +2992,7 @@ end;
 //** Parametri di ingresso: dAOpacity, dAScreenOpacity: Single (cornice e tasti / schermo)
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare lo stile MFD (schermo multifunzione da cockpit) senza il contenuto.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: come in HoloInput disegna, dal fondo verso l'alto:
 //**   - la cornice di metallo, chiara in alto e scura in basso (luce
@@ -2805,15 +3013,19 @@ end;
 //** della maniglia dopo il suo spazio (dGripSpace).
 //** Titolo e stato (PaintHeader), LED e tasti di pagina (PaintPageBar) e il
 //** riflesso del vetro (PaintMfdGlass) sono disegnati a parte.
+//** MFD doppio: l'incavo (PaintScreenWell), lo schermo e i 3 tasti superiori
+//** per ognuno dei due schermi (rHalfRect), ogni schermo con la luminosita'
+//** della sua pagina (aFLit), il divisorio fra loro (PaintDoubleDivider) e
+//** i tasti laterali solo sui due lati esterni.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TMfdFrame.PaintMfd(dAOpacity, dAScreenOpacity: Single);
 const
     SCAN_STEP = 3;   // pixel fra due righe CRT
 var
-    rRect, rScreen, rLip, rTopButton: TRectF;
-    dStep, dPosX, dPosY, dLeftX, dRightX: Single;
-    iButtons, iButton: Integer;
+    rRect, rScreen, rLip, rTopButton, rFirst, rTop: TRectF;
+    dStep, dPosX, dPosY, dLeftX, dRightX, dScreenOpacity: Single;
+    iButtons, iButton, iHalf: Integer;
 
     //***********************************************************************************************************
     //***********************************************************************************************************
@@ -2852,17 +3064,22 @@ var
 
 begin
     rRect := rLayoutRect;
-    rScreen := rScreenRect;
+    rScreen := rFullScreenRect;
+    // schermo attorno a cui le cornici disegnano l'incavo (MFD doppio: quello di sinistra)
+    if bFDouble then
+        rFirst := rHalfRect(0)
+    else
+        rFirst := rScreen;
     Canvas.Stroke.Kind := TBrushKind.Solid;
     Canvas.Stroke.Dash := TStrokeDash.Solid;
     Canvas.Stroke.Thickness := 1;
 
     if eFStyle = wsMfdMilled then
         // metallo fresato: cornice smussata, viti e gradino attorno allo schermo
-        PaintMilledFrame(rRect, rScreen, dAOpacity)
+        PaintMilledFrame(rRect, rFirst, dAOpacity)
     else if eFStyle = wsMfdArmored then
         // corazzato militare: corpo ad angoli tagliati, maniglie, rivetti, strisce e bordo dello schermo
-        PaintArmoredFrame(rRect, rScreen, dAOpacity)
+        PaintArmoredFrame(rRect, rFirst, dAOpacity)
     else
     begin
         // cornice di metallo
@@ -2871,36 +3088,52 @@ begin
         rLip := rRect;
         rLip.Inflate(-0.5, -0.5);
         Canvas.DrawRect(rLip, 10, 10, AllCorners, dAOpacity);
-
         // incavo attorno allo schermo
-        rLip := rScreen;
-        rLip.Inflate(MFD_LIP, MFD_LIP);
-        FillGradient(rLip, LIP_DARK, LIP_LIGHT, 6, dAOpacity);
+        PaintScreenWell(rFirst, dAOpacity);
+    end;
+    // MFD doppio: incavo del secondo schermo e divisorio fra i due
+    if bFDouble then
+    begin
+        PaintScreenWell(rHalfRect(1), dAOpacity);
+        PaintDoubleDivider(dAOpacity);
     end;
 
-    // schermo con righe CRT e filo luminoso (attenuati senza dati)
-    if eFStyle = wsMfdArmored then
-        PaintArmoredScreen(rScreen, dAScreenOpacity)
-    else
+    // schermo con righe CRT e filo luminoso (attenuati senza dati); MFD doppio: uno per meta'
+    for iHalf := 0 to Ord(bFDouble) do
     begin
-        Canvas.Fill.Color := iWithAlpha(iMixColors(rFColors.iPanelBack, TAlphaColors.Black, 0.55), $F4);
-        Canvas.FillRect(rScreen, 4, 4, AllCorners, dAScreenOpacity);
-        Canvas.Stroke.Color := $30000000;
-        dPosY := rScreen.Top + 1.5;
-        while dPosY < rScreen.Bottom - 1 do
+        if bFDouble then
         begin
-            Canvas.DrawLine(PointF(rScreen.Left + 1, dPosY), PointF(rScreen.Right - 1, dPosY), dAScreenOpacity);
-            dPosY := dPosY + SCAN_STEP;
+            rScreen := rHalfRect(iHalf);
+            dScreenOpacity := dAOpacity * aFLit[iHalf];
+        end
+        else
+            dScreenOpacity := dAScreenOpacity;
+        if eFStyle = wsMfdArmored then
+            PaintArmoredScreen(rScreen, dScreenOpacity)
+        else
+        begin
+            Canvas.Fill.Color := iWithAlpha(iMixColors(rFColors.iPanelBack, TAlphaColors.Black, 0.55), $F4);
+            Canvas.FillRect(rScreen, 4, 4, AllCorners, dScreenOpacity);
+            Canvas.Stroke.Color := $30000000;
+            dPosY := rScreen.Top + 1.5;
+            while dPosY < rScreen.Bottom - 1 do
+            begin
+                Canvas.DrawLine(PointF(rScreen.Left + 1, dPosY), PointF(rScreen.Right - 1, dPosY),
+                    dScreenOpacity);
+                dPosY := dPosY + SCAN_STEP;
+            end;
+            Canvas.Stroke.Color := iWithAlpha(rFColors.iPrimary, $50);
+            rLip := rScreen;
+            rLip.Inflate(-0.5, -0.5);
+            Canvas.DrawRect(rLip, 4, 4, AllCorners, dScreenOpacity);
         end;
-        Canvas.Stroke.Color := iWithAlpha(rFColors.iPrimary, $50);
-        rLip := rScreen;
-        rLip.Inflate(-0.5, -0.5);
-        Canvas.DrawRect(rLip, 4, 4, AllCorners, dAScreenOpacity);
+        // metallo fresato e corazzato: ombra della cornice sulla parte alta dello schermo (piu' profondo)
+        if eFStyle in [wsMfdMilled, wsMfdArmored] then
+            FillGradient(RectF(rScreen.Left, rScreen.Top, rScreen.Right, rScreen.Top + MILL_SHADE_H),
+                $A6000000, $00000000, 4, dScreenOpacity);
     end;
-    // metallo fresato e corazzato: ombra della cornice sulla parte alta dello schermo (piu' profondo)
-    if eFStyle in [wsMfdMilled, wsMfdArmored] then
-        FillGradient(RectF(rScreen.Left, rScreen.Top, rScreen.Right, rScreen.Top + MILL_SHADE_H), $A6000000,
-            $00000000, 4, dAScreenOpacity);
+    // i tasti laterali stanno ai lati esterni di tutto lo schermo
+    rScreen := rFullScreenRect;
 
     // tasti laterali: quanti ne stanno nell'altezza dello schermo, distribuiti in modo uniforme
     iButtons := EnsureRange(Trunc((rScreen.Height + MFD_BTN_GAP) / (MFD_BTN_H + MFD_BTN_GAP)), 1,
@@ -2919,23 +3152,30 @@ begin
         PaintButton(RectF(dRightX, dPosY, dRightX + MFD_BTN_W, dPosY + MFD_BTN_H));
     end;
 
-    // tasti superiori: 3 se lo schermo e' abbastanza largo, altrimenti 1 al centro
+    // tasti superiori: 3 se lo schermo e' abbastanza largo, altrimenti 1 al centro (MFD doppio: per schermo)
     dPosY := (MFD_TOP - MFD_LIP - MFD_TOP_BTN_H) / 2;
     rTopButton := RectF(-MFD_TOP_BTN_W / 2, dPosY, MFD_TOP_BTN_W / 2, dPosY + MFD_TOP_BTN_H);
-    if rScreen.Width >= 4 * MFD_TOP_BTN_W then
+    for iHalf := 0 to Ord(bFDouble) do
     begin
-        for iButton := 1 to 3 do
+        if bFDouble then
+            rTop := rHalfRect(iHalf)
+        else
+            rTop := rScreen;
+        if rTop.Width >= 4 * MFD_TOP_BTN_W then
         begin
-            dPosX := rScreen.Left + rScreen.Width * iButton / 4;
+            for iButton := 1 to 3 do
+            begin
+                dPosX := rTop.Left + rTop.Width * iButton / 4;
+                PaintButton(RectF(rTopButton.Left + dPosX, rTopButton.Top, rTopButton.Right + dPosX,
+                    rTopButton.Bottom));
+            end;
+        end
+        else
+        begin
+            dPosX := rTop.CenterPoint.X;
             PaintButton(RectF(rTopButton.Left + dPosX, rTopButton.Top, rTopButton.Right + dPosX,
                 rTopButton.Bottom));
         end;
-    end
-    else
-    begin
-        dPosX := rScreen.CenterPoint.X;
-        PaintButton(RectF(rTopButton.Left + dPosX, rTopButton.Top, rTopButton.Right + dPosX,
-            rTopButton.Bottom));
     end;
 end;
 
@@ -2991,22 +3231,19 @@ end;
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare la cornice dello stile MFD - Metallo fresato (metallo smussato, viti, gradino
 //**        attorno allo schermo).
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento (anteprima "Cornice 3D 1 - Metallo fresato"):
 //**   - il metallo, in diagonale da chiaro (in alto a sinistra) a scuro, con
 //**     lo smusso: un filo chiaro sui bordi in alto e a sinistra e uno scuro
 //**     su quelli in basso e a destra;
 //**   - quattro viti agli angoli, con la stessa luce e il taglio inclinato;
-//**   - attorno allo schermo un gradino largo MILL_STEP: la sua faccia, un
-//**     filo scuro in alto a sinistra e uno chiaro in basso a destra (la luce
-//**     lo prende dal basso, quindi sembra scavato) e il bordo scuro dello
-//**     schermo (MILL_RIM).
+//**   - attorno allo schermo il gradino (PaintScreenWell).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TMfdFrame.PaintMilledFrame(const rARect, rAScreen: TRectF; dAOpacity: Single);
 var
-    rEdge, rStep, rScrew: TRectF;
+    rEdge, rScrew: TRectF;
     aCorners: array[0..3] of TPointF;
     iScrew: Integer;
     dRadius: Single;
@@ -3059,22 +3296,8 @@ begin
         Canvas.Stroke.Thickness := 1;
     end;
 
-    // gradino attorno allo schermo: luce in basso a destra, ombra in alto a sinistra, faccia e bordo
-    rStep := rAScreen;
-    rStep.Inflate(MILL_STEP, MILL_STEP);
-    Canvas.Fill.Kind := TBrushKind.Solid;
-    Canvas.Fill.Color := MILL_STEP_LIGHT;
-    Canvas.FillRect(RectF(rStep.Left + MILL_STEP_SHIFT, rStep.Top + MILL_STEP_SHIFT,
-        rStep.Right + MILL_STEP_SHIFT, rStep.Bottom + MILL_STEP_SHIFT), 8, 8, AllCorners, dAOpacity);
-    Canvas.Fill.Color := MILL_STEP_SHADOW;
-    Canvas.FillRect(RectF(rStep.Left - MILL_STEP_SHIFT, rStep.Top - MILL_STEP_SHIFT,
-        rStep.Right - MILL_STEP_SHIFT, rStep.Bottom - MILL_STEP_SHIFT), 8, 8, AllCorners, dAOpacity);
-    Canvas.Fill.Color := MILL_STEP_FACE;
-    Canvas.FillRect(rStep, 8, 8, AllCorners, dAOpacity);
-    rStep := rAScreen;
-    rStep.Inflate(MILL_RIM, MILL_RIM);
-    Canvas.Fill.Color := MILL_SCREEN_RIM;
-    Canvas.FillRect(rStep, 6, 6, AllCorners, dAOpacity);
+    // gradino attorno allo schermo
+    PaintScreenWell(rAScreen, dAOpacity);
 end;
 
 //***********************************************************************************************************
@@ -3170,7 +3393,7 @@ end;
 //** Parametri di ingresso: rARect, rAScreen: TRectF; dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare il corpo dello stile MFD - Corazzato militare senza schermo e tasti.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento (anteprima "Cornice 3D 3 - Corazzato militare"), dal
 //** fondo:
@@ -3296,16 +3519,7 @@ begin
     Canvas.DrawRect(rRim, 3, 3, AllCorners, dAOpacity);
 
     // bordo scuro dello schermo
-    rRim := rAScreen;
-    rRim.Inflate(ARMOR_RIM, ARMOR_RIM);
-    oPath := oOctagonPath(rRim, ARMOR_SCREEN_CHAMFER + ARMOR_RIM * 0.6);
-    try
-        Canvas.Fill.Kind := TBrushKind.Solid;
-        Canvas.Fill.Color := ARMOR_SCREEN_RIM;
-        Canvas.FillPath(oPath, dAOpacity);
-    finally
-        oPath.Free;
-    end;
+    PaintScreenWell(rAScreen, dAOpacity);
 end;
 
 //***********************************************************************************************************
@@ -3447,6 +3661,150 @@ begin
     Canvas.Stroke.Color := $1FFFFFFF;
     Canvas.DrawLine(PointF(rARect.Left + 4, rARect.Top + 1), PointF(rARect.Right - 4, rARect.Top + 1),
         dAOpacity);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TMfdFrame.PaintScreenWell
+//** Parametri di ingresso: rAScreen: TRectF; dAOpacity: Single
+//** Parametri di uscita: nessuno
+//** Scopo: Disegnare attorno a uno schermo l'incavo della cornice nello stile attuale.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento:
+//**   - MFD: il bordo incassato largo MFD_LIP, con il gradiente al contrario
+//**     della cornice, cosi' lo schermo sembra infossato;
+//**   - Metallo fresato: il gradino largo MILL_STEP: la sua faccia, un filo
+//**     scuro in alto a sinistra e uno chiaro in basso a destra (la luce lo
+//**     prende dal basso, quindi sembra scavato) e il bordo scuro dello
+//**     schermo (MILL_RIM);
+//**   - Corazzato militare: il bordo scuro ad angoli tagliati (ARMOR_RIM).
+//** L'MFD doppio lo chiama per ognuno dei due schermi.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TMfdFrame.PaintScreenWell(const rAScreen: TRectF; dAOpacity: Single);
+var
+    rStep: TRectF;
+    oPath: TPathData;
+begin
+    Canvas.Fill.Kind := TBrushKind.Solid;
+    if eFStyle = wsMfdMilled then
+    begin
+        rStep := rAScreen;
+        rStep.Inflate(MILL_STEP, MILL_STEP);
+        Canvas.Fill.Color := MILL_STEP_LIGHT;
+        Canvas.FillRect(RectF(rStep.Left + MILL_STEP_SHIFT, rStep.Top + MILL_STEP_SHIFT,
+            rStep.Right + MILL_STEP_SHIFT, rStep.Bottom + MILL_STEP_SHIFT), 8, 8, AllCorners, dAOpacity);
+        Canvas.Fill.Color := MILL_STEP_SHADOW;
+        Canvas.FillRect(RectF(rStep.Left - MILL_STEP_SHIFT, rStep.Top - MILL_STEP_SHIFT,
+            rStep.Right - MILL_STEP_SHIFT, rStep.Bottom - MILL_STEP_SHIFT), 8, 8, AllCorners, dAOpacity);
+        Canvas.Fill.Color := MILL_STEP_FACE;
+        Canvas.FillRect(rStep, 8, 8, AllCorners, dAOpacity);
+        rStep := rAScreen;
+        rStep.Inflate(MILL_RIM, MILL_RIM);
+        Canvas.Fill.Color := MILL_SCREEN_RIM;
+        Canvas.FillRect(rStep, 6, 6, AllCorners, dAOpacity);
+    end
+    else if eFStyle = wsMfdArmored then
+    begin
+        rStep := rAScreen;
+        rStep.Inflate(ARMOR_RIM, ARMOR_RIM);
+        oPath := oOctagonPath(rStep, ARMOR_SCREEN_CHAMFER + ARMOR_RIM * 0.6);
+        try
+            Canvas.Fill.Color := ARMOR_SCREEN_RIM;
+            Canvas.FillPath(oPath, dAOpacity);
+        finally
+            oPath.Free;
+        end;
+    end
+    else
+    begin
+        rStep := rAScreen;
+        rStep.Inflate(MFD_LIP, MFD_LIP);
+        FillGradient(rStep, LIP_DARK, LIP_LIGHT, 6, dAOpacity);
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TMfdFrame.PaintDoubleDivider
+//** Parametri di ingresso: dAOpacity: Single
+//** Parametri di uscita: nessuno
+//** Scopo: Disegnare il divisorio fra i due schermi dell'MFD doppio: nervatura verticale e due viti.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: al centro dello spazio fra i due schermi (dDoubleGap)
+//** una vite vicino al bordo in alto e una vicino a quello in basso, con la
+//** luce dall'alto a sinistra (nello stile corazzato come i rivetti), e fra
+//** le due una nervatura scura con un filo di luce al centro. Con uno
+//** schermo troppo basso c'e' solo la nervatura.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TMfdFrame.PaintDoubleDivider(dAOpacity: Single);
+const
+    SCREW_R = 4.5;      // raggio delle viti
+    SCREW_INSET = 12;   // distanza del centro delle viti dai bordi dello schermo
+var
+    rLeft, rRight, rScrew: TRectF;
+    dCenterX, dTop, dBottom, dPosY: Single;
+    iScrew: Integer;
+    bScrews: Boolean;
+begin
+    rLeft := rHalfRect(0);
+    rRight := rHalfRect(1);
+    dCenterX := (rLeft.Right + rRight.Left) / 2;
+    bScrews := rLeft.Height >= 4 * SCREW_INSET + 20;
+    if bScrews then
+    begin
+        dTop := rLeft.Top + SCREW_INSET + SCREW_R + 5;
+        dBottom := rLeft.Bottom - SCREW_INSET - SCREW_R - 5;
+    end
+    else
+    begin
+        dTop := rLeft.Top + 4;
+        dBottom := rLeft.Bottom - 4;
+    end;
+
+    // nervatura: barra scura con un filo di luce al centro
+    if dBottom - dTop > 4 then
+    begin
+        Canvas.Fill.Kind := TBrushKind.Solid;
+        Canvas.Fill.Color := $8C000000;
+        Canvas.FillRect(RectF(dCenterX - 2, dTop, dCenterX + 2, dBottom), 2, 2, AllCorners, dAOpacity);
+        Canvas.Stroke.Kind := TBrushKind.Solid;
+        Canvas.Stroke.Dash := TStrokeDash.Solid;
+        Canvas.Stroke.Thickness := 1;
+        Canvas.Stroke.Color := $4DFFFFFF;
+        Canvas.DrawLine(PointF(dCenterX, dTop + 1), PointF(dCenterX, dBottom - 1), dAOpacity);
+    end;
+    if not bScrews then
+        Exit;
+
+    // viti
+    for iScrew := 0 to 1 do
+    begin
+        if iScrew = 0 then
+            dPosY := rLeft.Top + SCREW_INSET
+        else
+            dPosY := rLeft.Bottom - SCREW_INSET;
+        rScrew := RectF(dCenterX - SCREW_R, dPosY - SCREW_R, dCenterX + SCREW_R, dPosY + SCREW_R);
+        Canvas.Fill.Kind := TBrushKind.Solid;
+        Canvas.Fill.Color := $99000000;
+        Canvas.FillEllipse(RectF(rScrew.Left, rScrew.Top + 1, rScrew.Right, rScrew.Bottom + 1), dAOpacity);
+        if eFStyle = wsMfdArmored then
+            FillDiagonal(rScrew, [ARMOR_RIVET_LIGHT, ARMOR_RIVET_DARK], [0.15, 0.9], 0, dAOpacity, True)
+        else
+        begin
+            FillDiagonal(rScrew, [MILL_SCREW_LIGHT, MILL_SCREW_DARK], [0.15, 0.9], 0, dAOpacity, True);
+            Canvas.Stroke.Kind := TBrushKind.Solid;
+            Canvas.Stroke.Thickness := 1.2;
+            Canvas.Stroke.Color := $8C000000;
+            Canvas.DrawLine(PointF(dCenterX - 2, dPosY - 1.4), PointF(dCenterX + 2, dPosY + 1.4), dAOpacity);
+            Canvas.Stroke.Thickness := 1;
+        end;
+    end;
 end;
 
 //***********************************************************************************************************
@@ -3595,17 +3953,23 @@ end;
 //** Parametri di ingresso: dACenterX, dACenterY, dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare il LED di stato dello stile MFD, con un alone.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
-//** Funzionamento: verde se la pagina mostrata ha i suoi dati, nel colore
-//** accento se non li ha (gioco non collegato o dati assenti).
+//** Funzionamento: verde se la pagina mostrata ha i suoi dati (MFD doppio:
+//** se almeno una delle due li ha), nel colore accento se non li ha (gioco
+//** non collegato o dati assenti).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TMfdFrame.PaintLed(dACenterX, dACenterY, dAOpacity: Single);
 var
     iLedColor: TAlphaColor;
+    bOn: Boolean;
 begin
-    if (oActivePage <> nil) and oActivePage.bHasData then
+    if bFDouble then
+        bOn := oFPages[0].bHasData or oFPages[1].bHasData
+    else
+        bOn := (oActivePage <> nil) and oActivePage.bHasData;
+    if bOn then
         iLedColor := MFD_LED_ON
     else
         iLedColor := rFColors.iAccent;
@@ -3760,7 +4124,7 @@ end;
 //** Parametri di ingresso: dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Tingere lo schermo con il lampeggio d'allarme della pagina mostrata.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: chiede alla pagina intensita' e colore (dScreenFlash) e,
 //** se l'intensita' non e' 0, riempie lo schermo (stile MFD) o il fondo del
@@ -3795,7 +4159,8 @@ begin
     else if eFStyle in MFD_LOOK then
         Canvas.FillRect(rScreenRect, 4, 4, AllCorners, dAOpacity * MFD_FLASH_ALPHA * Min(dLevel, 1))
     else
-        Canvas.FillRect(rLayoutRect, 6, 6, AllCorners, dAOpacity * MFD_FLASH_ALPHA * Min(dLevel, 1));
+        // pannello: tutto il fondo (rScreenRect = rLayoutRect), nell'MFD doppio la sua meta'
+        Canvas.FillRect(rScreenRect, 6, 6, AllCorners, dAOpacity * MFD_FLASH_ALPHA * Min(dLevel, 1));
 end;
 
 //***********************************************************************************************************
@@ -3927,7 +4292,7 @@ end;
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare l'MFD come solo contorno (durante spostamento o ridimensionamento): cornice
 //**        tratteggiata nel colore accento, staffe agli angoli, nome e misure correnti al centro.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: come in HoloInput; il nome e' il titolo della pagina
 //** mostrata, con il numero di pagine se sono piu' di una. Nell'MFD che si
@@ -3961,7 +4326,9 @@ begin
     Canvas.DrawLine(PointF(rRect.Right, rRect.Bottom), PointF(rRect.Right, rRect.Bottom - L), 1);
 
     sName := '';
-    if oActivePage <> nil then
+    if bFDouble then
+        sName := UpperCase(oFPages[0].sDisplayName) + '  ' + #$00B7 + '  ' + UpperCase(oFPages[1].sDisplayName)
+    else if oActivePage <> nil then
         sName := UpperCase(oActivePage.sDisplayName);
     if bMulti then
         sName := sName + '  ' + #$00B7 + '  ' + sTrFmt('widget.pages', '%d PAGINE', [oFPages.Count]);
@@ -5121,12 +5488,13 @@ end;
 //** Parametri di ingresso: oAConfig: TAppConfig; rAColors: TSkinColors
 //** Parametri di uscita: nessuno
 //** Scopo: Ricreare tutti gli MFD, con le loro pagine, dall'elenco della configurazione.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: libera gli MFD attuali e crea quelli dell'elenco nello
 //** stesso ordine: per ognuno le pagine (una pagina di una classe non
 //** registrata viene saltata ma resta nella configurazione; un MFD senza
-//** pagine valide non viene creato), visibilita', stile della
+//** pagine valide non viene creato), formato (rettangolare = MFD doppio,
+//** solo con due pagine valide), visibilita', stile della
 //** configurazione, dimensioni (quelle salvate oppure automatiche), colori,
 //** pagina mostrata, modalita' di modifica ed eventi. iIndex ricorda la
 //** posizione nell'elenco. Gli MFD nascono nascosti: li mostra il primo
@@ -5157,7 +5525,8 @@ begin
         oFrame.iIndex := iMfd;
         oFrame.eVisibility := rEntry.eVisibility;
         oFrame.SetStyle(oAConfig.eWidgetStyle);
-        rSize := TMfdFrame.rNaturalSizeOf(rEntry.aPages, oAConfig.eWidgetStyle);
+        oFrame.bDouble := rEntry.bDouble;
+        rSize := TMfdFrame.rNaturalSizeOf(rEntry.aPages, oAConfig.eWidgetStyle, rEntry.bDouble);
         if rEntry.iW > 0 then
             rSize.Width := rEntry.iW;
         if rEntry.iH > 0 then

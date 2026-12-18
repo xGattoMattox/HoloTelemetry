@@ -3,6 +3,26 @@
 All notable changes to HoloTelemetry are listed here, newest first.
 Versions follow the exe's version info (`Major.Year.Month.Day`).
 
+## [0.2026.12.18] - 2026-12-18
+
+### Added
+
+- **Performance data in the game setup.** The game setup now also adds `server.game.telemetry.debug.displayinfo = 1` to `user.cfg` when it is missing. The game then sends the performance and network statistics (FPS, frame and thread times, video memory, ping, packet loss, server performance) once a second, and the **Performance** MFD fills in.
+
+- **Rectangular MFDs.** In *Setup → Widgets* the new **Format** column sets a single MFD to *Square* (the classic MFD) or *Rectangular*: a double-width MFD with two screens side by side, separated by a divider, that show two widgets at the same time. You pick the left and right widget in the two rows below the MFD (*Up* / *Down* swap them); each half dims and shows its own "no data" notice. The format is saved in the `.ini` (key `Formato`).
+
+- **Widget configurations.** *Setup → Widgets* has a new *Widget configurations* box: **Save configuration** writes the current MFD list (pages, format, visibility, size, screen position, shown page) and the layout to `Configurazioni\<name>.ini` next to the exe; **Load** replaces the list and the layout with a saved configuration; **Clear list** removes all MFDs. Load and Clear only change the list in the Setup: *Save* applies them, *Close* cancels.
+
+### Changed
+
+- **Locked layout in the notification area.** When you lock the layout the command bar disappears, HoloTelemetry leaves the taskbar and Alt+Tab, and it shrinks to an icon in the notification area (tray), with the telemetry status in its tooltip; double-click the icon to unlock. Ctrl+Alt+F8 still works both ways.
+
+- If you had already run the game setup, HoloTelemetry offers it once more at the next start, so the new line can be added (as always, it asks before changing `user.cfg`).
+
+### Fixed
+
+- Closing HoloTelemetry while the update check is still running no longer risks an error on exit: HoloTelemetry waits up to 3 seconds for the check to end.
+
 ## [0.2026.12.14] - 2026-12-14
 
 First public release.

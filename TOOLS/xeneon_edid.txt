@@ -1,0 +1,8 @@
+﻿
+Nome        Produttore Modello Risoluzione nativa        
+----        ---------- ------- ------------------        
+XG349C      AUS        AUS346A 112 x 160  (rapporto 0,70)
+XENEON EDGE CRX        CRXED00 0 x 208  (rapporto 0,00)  
+
+
+

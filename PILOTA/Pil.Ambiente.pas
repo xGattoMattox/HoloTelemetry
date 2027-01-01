@@ -229,7 +229,7 @@ end;
 //** Parametri di ingresso: dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare il dosimetro delle radiazioni: zone, tacche, ago e valore.
-//** Data Ultima Modifica: 29/11/2026
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
 //** Funzionamento: l'arco va da DOSE_START per DOSE_SWEEP gradi: verde fino a
 //** RAD_WARN della scala, accento fino a RAD_DANGER, rosso oltre; nove tacche
@@ -249,14 +249,11 @@ begin
     Canvas.Stroke.Dash := TStrokeDash.Solid;
     Canvas.Stroke.Cap := TStrokeCap.Flat;
     Canvas.Stroke.Thickness := 10;
-    Canvas.Stroke.Color := COLOR_GREEN;
-    Canvas.DrawArc(rCenter, rRadius, DOSE_START + 1, DOSE_SWEEP * RAD_WARN - 2, dAOpacity * 0.85);
-    Canvas.Stroke.Color := rColors.iAccent;
-    Canvas.DrawArc(rCenter, rRadius, DOSE_START + DOSE_SWEEP * RAD_WARN + 1,
-        DOSE_SWEEP * (RAD_DANGER - RAD_WARN) - 2, dAOpacity * 0.85);
-    Canvas.Stroke.Color := COLOR_RED;
-    Canvas.DrawArc(rCenter, rRadius, DOSE_START + DOSE_SWEEP * RAD_DANGER + 1,
-        DOSE_SWEEP * (1 - RAD_DANGER) - 2, dAOpacity * 0.85);
+    DrawArc3D(rCenter, rRadius, DOSE_START + 1, DOSE_SWEEP * RAD_WARN - 2, 10, COLOR_GREEN, dAOpacity * 0.85);
+    DrawArc3D(rCenter, rRadius, DOSE_START + DOSE_SWEEP * RAD_WARN + 1,
+        DOSE_SWEEP * (RAD_DANGER - RAD_WARN) - 2, 10, rColors.iAccent, dAOpacity * 0.85);
+    DrawArc3D(rCenter, rRadius, DOSE_START + DOSE_SWEEP * RAD_DANGER + 1, DOSE_SWEEP * (1 - RAD_DANGER) - 2, 10,
+        COLOR_RED, dAOpacity * 0.85);
     for iTick := 0 to 8 do
     begin
         dAngle := DegToRad(DOSE_START + iTick * DOSE_SWEEP / 8);

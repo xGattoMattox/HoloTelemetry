@@ -5,7 +5,42 @@
    Le lingue: un file con lo stesso nome nella cartella LANG accanto
    all'eseguibile ha la precedenza su quello incorporato (vedi Holo.Lang).
    L'avatar dell'autore (pagina Info del Setup, Holo.About) non e'
-   sostituibile con un file esterno. */
+   sostituibile con un file esterno.
+   Le immagini della mascotte (Pil.Mascotte, MASC_nn_2D / MASC_nn_3D con
+   nn = numero dello stato da 01 a 16) sono PNG grigi con trasparenza: il
+   programma le colora come un ologramma nel colore della skin. */
 LANG_ITALIANO    RCDATA "LANG\\italiano.ini"
 LANG_ENGLISH     RCDATA "LANG\\english.ini"
 AVATAR_PNG       RCDATA "ARTWORK\\avatar.png"
+MASC_01_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_01_2d.png"
+MASC_01_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_01_3d.png"
+MASC_02_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_02_2d.png"
+MASC_02_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_02_3d.png"
+MASC_03_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_03_2d.png"
+MASC_03_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_03_3d.png"
+MASC_04_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_04_2d.png"
+MASC_04_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_04_3d.png"
+MASC_05_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_05_2d.png"
+MASC_05_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_05_3d.png"
+MASC_06_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_06_2d.png"
+MASC_06_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_06_3d.png"
+MASC_07_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_07_2d.png"
+MASC_07_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_07_3d.png"
+MASC_08_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_08_2d.png"
+MASC_08_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_08_3d.png"
+MASC_09_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_09_2d.png"
+MASC_09_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_09_3d.png"
+MASC_10_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_10_2d.png"
+MASC_10_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_10_3d.png"
+MASC_11_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_11_2d.png"
+MASC_11_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_11_3d.png"
+MASC_12_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_12_2d.png"
+MASC_12_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_12_3d.png"
+MASC_13_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_13_2d.png"
+MASC_13_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_13_3d.png"
+MASC_14_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_14_2d.png"
+MASC_14_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_14_3d.png"
+MASC_15_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_15_2d.png"
+MASC_15_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_15_3d.png"
+MASC_16_2D       RCDATA "ARTWORK\\MASCOTTE\\masc_16_2d.png"
+MASC_16_3D       RCDATA "ARTWORK\\MASCOTTE\\masc_16_3d.png"

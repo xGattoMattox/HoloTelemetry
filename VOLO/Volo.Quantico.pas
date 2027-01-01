@@ -4,19 +4,19 @@
 //** Nome unit: Volo.Quantico
 //** Scopo: Widget "Viaggio quantico": destinazione, stato del motore quantico, carica, calibrazione,
 //**        tempo all'arrivo, distanza e avanzamento del tragitto.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //** Funzionamento: legge il viaggio quantico del blocco vehicle (dalla
-//** 5.0.204: VehicleQuantumTravel). Disegno "2D futuristico" (anteprima
-//** approvata), nel riquadro di riferimento di Holo.Widget:
-//**   - in alto la destinazione e, sotto, la posizione attuale (luoghi del
-//**     personaggio, se il gioco li trasmette);
-//**   - cinque spie con lo stato del motore: SPENTO, PRONTO, ALLINEAMENTO, IN
-//**     VIAGGIO (colore d'accento), RAFFREDDAMENTO;
+//** 5.0.204: VehicleQuantumTravel). Disegno con il kit comune degli MFD
+//** (Holo.Widget), nel riquadro di riferimento:
+//**   - in alto la destinazione (valore grande) e, sotto, la posizione
+//**     attuale (luoghi del personaggio, se il gioco li trasmette);
+//**   - le fasi del motore (DrawSteps, da leggere): SPENTO, PRONTO,
+//**     ALLINEAMENTO, IN VIAGGIO (colore d'accento), RAFFREDDAMENTO;
 //**   - le barre della carica del motore e della calibrazione;
-//**   - il tempo all'arrivo e la distanza rimanente;
-//**   - la linea del tragitto con il punto raggiunto, la partenza e la
-//**     percentuale percorsa.
+//**   - i riquadri ARRIVO TRA e DISTANZA;
+//**   - la barra del tragitto percorso (colore d'accento);
+//**   - nella riga in basso la partenza e, a destra, la fase attuale.
 //** Partenza e percentuale non arrivano dal gioco: all'inizio del viaggio il
 //** widget annota il luogo in cui si trovava e la distanza iniziale, e
 //** l'avanzamento e' 1 - distanza rimanente / distanza iniziale. Se il widget
@@ -55,7 +55,6 @@ type
         sFLastPlace: string;            // luogo piu' preciso noto prima del viaggio
         sFDeparture: string;            // luogo di partenza del viaggio in corso
         function dProgress: Single;
-        procedure PaintRatioBar(dAY: Single; const sALabel: string; dARatio, dAOpacity: Single);
     protected
         procedure Animate(dADeltaT: Single; bAAnimate: Boolean); override;
         procedure PaintContent(const rARect: TRectF; dAOpacity: Single); override;
@@ -321,36 +320,11 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
-//** Nome procedura: TQuantumTravelWidget.PaintRatioBar
-//** Parametri di ingresso: dAY: Single; sALabel: string; dARatio, dAOpacity: Single
-//** Parametri di uscita: nessuno
-//** Scopo: Disegnare una barra a tutta larghezza con nome e percentuale (base del testo in dAY).
-//** Data Ultima Modifica: 14/12/2026
-//***********************************************************************************************************
-//***********************************************************************************************************
-procedure TQuantumTravelWidget.PaintRatioBar(dAY: Single; const sALabel: string; dARatio, dAOpacity: Single);
-var
-    sValue: string;
-begin
-    dARatio := EnsureRange(dARatio, 0, 1);
-    DrawTextAt(8, dAY, sALabel, 10, rColors.iText, TTextAlign.Leading, dAOpacity);
-    sValue := NO_VALUE;
-    if bHasData then
-        sValue := Format('%d%%', [Round(dARatio * 100)]);
-    DrawTextAt(344, dAY, sValue, 14, rColors.iPrimary, TTextAlign.Trailing, dAOpacity, True);
-    FillBox(RectF(8, dAY + 6, 344, dAY + 14), iWithAlpha(rColors.iPrimary, $24), 0, dAOpacity);
-    if bHasData and (dARatio > 0) then
-        FillBox(RectF(8, dAY + 6, 8 + 336 * dARatio, dAY + 14), rColors.iPrimary, 0, dAOpacity);
-end;
-
-//***********************************************************************************************************
-//***********************************************************************************************************
-//** Autore: Citizen GattoMatto
 //** Nome procedura: TQuantumTravelWidget.PaintContent
 //** Parametri di ingresso: rARect: TRectF; dAOpacity: Single
 //** Parametri di uscita: nessuno
-//** Scopo: Disegnare destinazione, stato, carica, calibrazione, arrivo, distanza e tragitto.
-//** Data Ultima Modifica: 14/12/2026
+//** Scopo: Disegnare destinazione, fasi, carica, calibrazione, arrivo, distanza e tragitto.
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TQuantumTravelWidget.PaintContent(const rARect: TRectF; dAOpacity: Single);
@@ -358,10 +332,25 @@ var
     oState: TCanvasSaveState;
     rVehicle: TTlmVehicle;
     rActor: TTlmActor;
-    iState, iPart: Integer;
-    dRatio, dPosX: Single;
-    sValue: string;
+    iState, iPart, iCurrent: Integer;
+    dRatio: Single;
+    sValue, sLeft, sRight: string;
+    aNames: array[0..High(STATES)] of string;
+    iCurrentColor: TAlphaColor;
     bData, bTravel: Boolean;
+
+    //** Barra di un valore animato (carica, calibrazione) ******************************************************
+    procedure PaintRatio(dATop: Single; const sALabel: string; dARatio: Single);
+    begin
+        dARatio := EnsureRange(dARatio, 0, 1);
+        if bData then
+            DrawTextBar(RectF(KIT_MARGIN, dATop, DESIGN_W - KIT_MARGIN, dATop + 20), sALabel,
+                Format('%d %%', [Round(dARatio * 100)]), dARatio, rColors.iPrimary, dAOpacity)
+        else
+            DrawTextBar(RectF(KIT_MARGIN, dATop, DESIGN_W - KIT_MARGIN, dATop + 20), sALabel, NO_VALUE, 0,
+                rColors.iPrimary, dAOpacity);
+    end;
+
 begin
     bData := bHasData;
     rVehicle := rFFrame.rVehicle;
@@ -370,12 +359,11 @@ begin
     oState := oBeginDesign(rARect);
     try
         // destinazione e posizione attuale
-        DrawTextAt(8, 24, sTr('quantico.destinazione', 'DESTINAZIONE'), 10, rColors.iText, TTextAlign.Leading,
-            dAOpacity);
+        DrawLabel(KIT_MARGIN, 18, sTr('quantico.destinazione', 'DESTINAZIONE'), TTextAlign.Leading, dAOpacity);
         sValue := NO_VALUE;
         if bData and (rVehicle.sQtDestination <> '') then
-            sValue := sFitText(UpperCase(rVehicle.sQtDestination), 20, True, 336);
-        DrawTextAt(8, 46, sValue, 20, COLOR_WHITE, TTextAlign.Leading, dAOpacity, True);
+            sValue := sFitText(UpperCase(rVehicle.sQtDestination), 20, True, DESIGN_W - 2 * KIT_MARGIN);
+        DrawHero(KIT_MARGIN, 41, sValue, COLOR_WHITE, TTextAlign.Leading, dAOpacity, 20);
         if bData and rFFrame.bHasActor and rActor.bHasLocation and (Length(rActor.aLocation) > 0) then
         begin
             sValue := '';
@@ -386,66 +374,61 @@ begin
                 sValue := sValue + UpperCase(rActor.aLocation[iPart]);
             end;
             sValue := sTr('quantico.posizione', 'POSIZIONE') + '  ' + sValue;
-            DrawTextAt(8, 62, sFitText(sValue, 10, False, 336), 10, rColors.iText, TTextAlign.Leading,
-                dAOpacity);
+            DrawNote(KIT_MARGIN, 55, sFitText(sValue, KIT_NOTE_SIZE, True, DESIGN_W - 2 * KIT_MARGIN),
+                TTextAlign.Leading, dAOpacity);
         end;
 
-        // stato del motore
+        // fasi del motore
+        iCurrent := -1;
         for iState := 0 to High(STATES) do
         begin
-            if STATES[iState] = qsTraveling then
-                DrawStateLamp(RectF(8 + iState * 68, 76, 72 + iState * 68, 98),
-                    sTr('quantico.' + STATE_KEY[iState], STATE_TEXT[iState]), rColors.iAccent,
-                    bData and (rVehicle.eQuantumState = STATES[iState]), 9, dAOpacity)
-            else
-                DrawStateLamp(RectF(8 + iState * 68, 76, 72 + iState * 68, 98),
-                    sTr('quantico.' + STATE_KEY[iState], STATE_TEXT[iState]), rColors.iPrimary,
-                    bData and (rVehicle.eQuantumState = STATES[iState]), 9, dAOpacity);
+            aNames[iState] := sTr('quantico.' + STATE_KEY[iState], STATE_TEXT[iState]);
+            if bData and (rVehicle.eQuantumState = STATES[iState]) then
+                iCurrent := iState;
         end;
+        iCurrentColor := rColors.iPrimary;
+        if bTravel then
+            iCurrentColor := rColors.iAccent;
+        DrawSteps(KIT_MARGIN + 14, 72, DESIGN_W - 2 * KIT_MARGIN - 28, aNames, iCurrent, iCurrentColor,
+            dAOpacity);
 
         // carica e calibrazione
-        PaintRatioBar(124, sTr('quantico.carica', 'CARICA MOTORE'), aFShown[qvSpool], dAOpacity);
-        PaintRatioBar(156, sTr('quantico.calibrazione', 'CALIBRAZIONE'), aFShown[qvCalibration], dAOpacity);
-        DrawSegment(8, 184, 344, 184, iWithAlpha(rColors.iPrimary, $4C), 1, dAOpacity);
+        PaintRatio(100, sTr('quantico.carica', 'CARICA MOTORE'), aFShown[qvSpool]);
+        PaintRatio(125, sTr('quantico.calibrazione', 'CALIBRAZIONE'), aFShown[qvCalibration]);
 
         // arrivo e distanza
-        DrawTextAt(8, 206, sTr('quantico.arrivo', 'ARRIVO TRA'), 10, rColors.iText, TTextAlign.Leading,
-            dAOpacity);
+        DrawCard(RectF(KIT_MARGIN, 153, 172, 213), sTr('quantico.arrivo', 'ARRIVO TRA'), dAOpacity);
         sValue := NO_VALUE;
         if bTravel then
             sValue := sDurationText(rVehicle.dQtEta);
-        DrawTextAt(8, 236, sValue, 28, COLOR_WHITE, TTextAlign.Leading, dAOpacity, True);
-        DrawTextAt(184, 206, sTr('quantico.distanza', 'DISTANZA'), 10, rColors.iText, TTextAlign.Leading,
-            dAOpacity);
+        DrawHero(KIT_MARGIN + 8, 202, sValue, COLOR_WHITE, TTextAlign.Leading, dAOpacity);
+        DrawCard(RectF(180, 153, DESIGN_W - KIT_MARGIN, 213), sTr('quantico.distanza', 'DISTANZA'), dAOpacity);
         sValue := NO_VALUE;
         if bTravel or (bData and (rVehicle.dQtDistance > 0)) then
             sValue := sDistanceText(rVehicle.dQtDistance);
-        DrawTextAt(184, 236, sValue, 28, COLOR_WHITE, TTextAlign.Leading, dAOpacity, True);
+        DrawHero(188, 202, sValue, COLOR_WHITE, TTextAlign.Leading, dAOpacity);
 
         // tragitto
         dRatio := dProgress;
-        dPosX := 8 + 336 * dRatio;
-        Canvas.Stroke.Kind := TBrushKind.Solid;
-        Canvas.Stroke.Dash := TStrokeDash.Dash;
-        Canvas.Stroke.Thickness := 1;
-        Canvas.Stroke.Color := iWithAlpha(rColors.iPrimary, $40);
-        Canvas.DrawLine(PointF(8, 262), PointF(344, 262), dAOpacity);
-        Canvas.Stroke.Dash := TStrokeDash.Solid;
-        if dRatio > 0 then
-        begin
-            DrawSegment(8, 262, dPosX, 262, rColors.iAccent, 2, dAOpacity);
-            FillBox(RectF(dPosX - 5, 257, dPosX + 5, 267), rColors.iAccent, 5, dAOpacity);
-        end;
-        StrokeBox(RectF(339, 257, 349, 267), rColors.iPrimary, 1.5, 5, dAOpacity);
-        if bData and (sFDeparture <> '') and (dFStartDistance > 0) then
-        begin
-            sValue := sTr('quantico.partenza', 'PARTENZA') + ': ' + sFDeparture;
-            DrawTextAt(8, 284, sFitText(sValue, 10, False, 200), 10, rColors.iText, TTextAlign.Leading,
-                dAOpacity);
-        end;
+        sValue := NO_VALUE;
         if bTravel and (dFStartDistance > 0) then
-            DrawTextAt(344, 284, sTrFmt('quantico.tragitto', '%d%% DEL TRAGITTO', [Round(dRatio * 100)]), 10,
-                rColors.iAccent, TTextAlign.Trailing, dAOpacity, True);
+            sValue := Format('%d %%', [Round(dRatio * 100)])
+        else
+            dRatio := 0;
+        DrawTextBar(RectF(KIT_MARGIN, 225, DESIGN_W - KIT_MARGIN, 247),
+            sTr('quantico.tragitto', 'TRAGITTO'), sValue, dRatio, rColors.iAccent, dAOpacity);
+
+        // riga in basso: partenza e fase attuale
+        sLeft := '';
+        if bData and (sFDeparture <> '') and (dFStartDistance > 0) then
+            sLeft := sTr('quantico.partenza', 'PARTENZA') + ': ' + sFDeparture;
+        sRight := '';
+        if iCurrent >= 0 then
+            sRight := aNames[iCurrent];
+        if bData then
+            DrawFooter(sLeft, sRight, iCurrentColor, dAOpacity)
+        else
+            DrawFooter(NO_VALUE, '', iCurrentColor, dAOpacity);
     finally
         EndDesign(oState);
     end;

@@ -2,9 +2,9 @@
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
 //** Nome unit: Holo.Grpc
-//** Scopo: Thread che si collega al server gRPC della telemetria di Star Citizen e riceve i
-//**        pacchetti.
-//** Data Ultima Modifica: 05/12/2026
+//** Scopo: Thread che si collega al server gRPC della telemetria di Star Citizen, riceve i
+//**        pacchetti e invia i comandi.
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: il gioco, con la telemetria attiva (vedi Holo.GameSetup),
 //** apre un server gRPC su 127.0.0.1 (porta predefinita 2942) con il servizio
@@ -40,6 +40,17 @@
 //** potrebbe mettersi in ascolto sulla stessa porta per farsela mandare.
 //** I blocchi di intestazioni della risposta oltre MAX_HEADER_BLOCK byte
 //** vengono rifiutati senza decodificarli.
+//** Comandi (dalla PTU 5.0.205): il servizio ha anche TriggerGameAction, che
+//** esegue un'azione del gioco per nome (solo quelle ammesse dal gioco e con
+//** server.game.telemetry.trigger.actions.enabled = 1 in user.cfg). I comandi
+//** chiesti dall'interfaccia (TTelemetryStore.iRequestAction) partono sulla
+//** stessa connessione, ognuno su un nuovo stream (3, 5, 7...): HEADERS con
+//** il percorso del metodo e DATA con TriggerGameActionRequest (action_name e
+//** hold_ms). La risposta (TriggerGameActionResponse: status e message) e il
+//** grpc-status finale diventano l'esito pubblicato nel deposito. Le
+//** intestazioni di ogni stream vengono decodificate in ordine, perche' la
+//** tabella dinamica HPACK e' unica per la connessione. Se la connessione
+//** cade, i comandi senza risposta ricevono l'esito asNoResponse.
 //** Se il gioco non risponde, chiude lo stream o la connessione, il thread
 //** aspetta RETRY_DELAY_MS e riprova, finche' non viene terminato.
 //** Il server ascolta solo sull'indirizzo locale: questa unit si collega solo
@@ -60,7 +71,16 @@ type
     /// Il gioco ha rifiutato la passphrase (mancante o errata).
     EGrpcAuthError = class(EGrpcError);
 
-    /// Thread di ricezione della telemetria.
+    /// Comando inviato al gioco in attesa della risposta (uno stream HTTP/2).
+    TActionCall = record
+        iStream: Cardinal;      // numero dello stream
+        iId: Integer;           // numero della richiesta nel deposito
+        aData: TBytes;          // dati gRPC ricevuti (la risposta e' piccola)
+        iGrpcStatus: Integer;   // grpc-status ricevuto (-1 = non ancora)
+        sGrpcMessage: string;   // grpc-message ricevuto
+    end;
+
+    /// Thread di ricezione della telemetria e di invio dei comandi.
     TTelemetryClient = class(TThread)
     private
         oFStore: TTelemetryStore;
@@ -76,6 +96,9 @@ type
         aFTableValues: TArray<string>;  // valori corrispondenti
         iFTableSize: Integer;           // dimensione della tabella secondo HPACK (nome + valore + 32)
         iFTableMax: Integer;            // dimensione massima della tabella
+        aFCalls: TArray<TActionCall>;   // comandi inviati in attesa della risposta
+        iFNextStream: Cardinal;         // numero del prossimo stream per un comando
+        bFSessionReady: Boolean;        // chiamata della telemetria avviata: si possono inviare comandi
         function bConnect: Boolean;
         procedure CloseConnection;
         procedure SendBytes(const aABytes: TBytes);
@@ -91,6 +114,11 @@ type
         procedure CheckCallHeaders(iAFlags: Byte; const aAPayload: TBytes);
         procedure CheckServerProcess;
         procedure ProcessMessages;
+        procedure SendPendingActions;
+        function iFindCall(iAStream: Cardinal): Integer;
+        procedure HandleActionFrame(iAType, iAFlags: Byte; iAStream: Cardinal; const aAPayload: TBytes);
+        procedure FinishAction(iAIndex: Integer);
+        procedure FailPendingActions;
         procedure RunSession;
         procedure WaitBeforeRetry;
     protected
@@ -242,6 +270,14 @@ const
 
     CLIENT_PREFACE: AnsiString = 'PRI * HTTP/2.0'#13#10#13#10'SM'#13#10#13#10;
     GRPC_PATH: AnsiString = '/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream';
+    TRIGGER_PATH: AnsiString = '/sc.game.telemetry.v1.GameTelemetryService/TriggerGameAction';
+    /// codice gRPC di un metodo che il server non ha (versione del gioco senza comandi)
+    GRPC_UNIMPLEMENTED = 12;
+    /// comandi in attesa di risposta sulla connessione al massimo
+    MAX_ACTION_CALLS = 8;
+    /// lunghezza massima del nome di un'azione e della risposta di un comando
+    MAX_ACTION_NAME = 96;
+    MAX_ACTION_RESPONSE = 4096;
 
 type
     /// Strutture di Winsock (nomi dei campi come in winsock2.h).
@@ -579,10 +615,10 @@ end;
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
 //** Nome funzione: aRequestHeaders
-//** Parametri di ingresso: iAPort: Integer; sAPassphrase: AnsiString
+//** Parametri di ingresso: iAPort: Integer; sAPassphrase, sAPath: AnsiString
 //** Parametri di uscita: Result: TBytes
-//** Scopo: Costruire il blocco di intestazioni HPACK della richiesta gRPC.
-//** Data Ultima Modifica: 05/12/2026
+//** Scopo: Costruire il blocco di intestazioni HPACK della richiesta gRPC al metodo sAPath.
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: usa solo rappresentazioni che non toccano la tabella
 //** dinamica del server:
@@ -598,12 +634,12 @@ end;
 //**                    "Bearer <passphrase>"; solo se la passphrase c'e'.
 //***********************************************************************************************************
 //***********************************************************************************************************
-function aRequestHeaders(iAPort: Integer; const sAPassphrase: AnsiString): TBytes;
+function aRequestHeaders(iAPort: Integer; const sAPassphrase, sAPath: AnsiString): TBytes;
 begin
     Result := nil;
     AppendBytes(Result, [$83, $86]);
     AppendBytes(Result, [$04]);
-    AppendHpackString(Result, GRPC_PATH);
+    AppendHpackString(Result, sAPath);
     AppendBytes(Result, [$01]);
     AppendHpackString(Result, AnsiString('127.0.0.1:' + IntToStr(iAPort)));
     AppendBytes(Result, [$00]);
@@ -617,6 +653,81 @@ begin
         AppendBytes(Result, [$1F, $08]);
         AppendHpackString(Result, 'Bearer ' + sAPassphrase);
     end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: AppendVarint
+//** Parametri di ingresso: aABytes: TBytes; iAValue: UInt64
+//** Parametri di uscita: aABytes: TBytes
+//** Scopo: Aggiungere in fondo a aABytes un intero protobuf (varint).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure AppendVarint(var aABytes: TBytes; iAValue: UInt64);
+begin
+    while iAValue >= $80 do
+    begin
+        AppendBytes(aABytes, [Byte(iAValue and $7F) or $80]);
+        iAValue := iAValue shr 7;
+    end;
+    AppendBytes(aABytes, [Byte(iAValue)]);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: aTriggerMessage
+//** Parametri di ingresso: sAName: string; iAHoldMs: Cardinal
+//** Parametri di uscita: Result: TBytes
+//** Scopo: Costruire il messaggio gRPC TriggerGameActionRequest (5 byte di intestazione + protobuf).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: campo 1 action_name (stringa UTF-8), campo 2 hold_ms
+//** (varint, solo se diverso da 0). L'intestazione gRPC e' 1 byte di
+//** compressione (0) e la lunghezza del messaggio su 4 byte (big-endian).
+//***********************************************************************************************************
+//***********************************************************************************************************
+function aTriggerMessage(const sAName: string; iAHoldMs: Cardinal): TBytes;
+var
+    aBody, aName: TBytes;
+begin
+    aName := TEncoding.UTF8.GetBytes(sAName);
+    aBody := nil;
+    AppendBytes(aBody, [$0A]);
+    AppendVarint(aBody, Length(aName));
+    AppendBytes(aBody, aName);
+    if iAHoldMs > 0 then
+    begin
+        AppendBytes(aBody, [$10]);
+        AppendVarint(aBody, iAHoldMs);
+    end;
+    Result := TBytes.Create(0, Byte(Length(aBody) shr 24), Byte(Length(aBody) shr 16),
+        Byte(Length(aBody) shr 8), Byte(Length(aBody)));
+    AppendBytes(Result, aBody);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: bValidActionName
+//** Parametri di ingresso: sAName: string
+//** Parametri di uscita: Result: Boolean
+//** Scopo: True se sAName ha la forma di un nome di azione del gioco (lettere minuscole, cifre, _).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function bValidActionName(const sAName: string): Boolean;
+var
+    cChar: Char;
+begin
+    Result := (sAName <> '') and (Length(sAName) <= MAX_ACTION_NAME);
+    if not Result then
+        Exit;
+    for cChar in sAName do
+        if not CharInSet(cChar, ['a'..'z', '0'..'9', '_']) then
+            Exit(False);
 end;
 
 //** TTelemetryClient ***************************************************************************************
@@ -803,12 +914,14 @@ end;
 //** Nome procedura: TTelemetryClient.CloseConnection
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
-//** Scopo: Chiudere il socket (se aperto).
-//** Data Ultima Modifica: 27/11/2026
+//** Scopo: Chiudere il socket (se aperto); i comandi senza risposta ricevono l'esito asNoResponse.
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TTelemetryClient.CloseConnection;
 begin
+    bFSessionReady := False;
+    FailPendingActions;
     if hFSocket <> INVALID_SOCKET_HANDLE then
     begin
         WS_closesocket(hFSocket);
@@ -933,7 +1046,7 @@ begin
     SendFrame(FT_SETTINGS, 0, 0, aSettings);
     SendWindowUpdate(0, RECEIVE_WINDOW - DEFAULT_WINDOW);
 
-    SendFrame(FT_HEADERS, FLAG_END_HEADERS, CALL_STREAM, aRequestHeaders(iFPort, sFPassphrase));
+    SendFrame(FT_HEADERS, FLAG_END_HEADERS, CALL_STREAM, aRequestHeaders(iFPort, sFPassphrase, GRPC_PATH));
     SendFrame(FT_DATA, FLAG_END_STREAM, CALL_STREAM, TBytes.Create(0, 0, 0, 0, 0));
 end;
 
@@ -944,12 +1057,13 @@ end;
 //** Parametri di ingresso: aABuffer: TBytes; iACount: Integer
 //** Parametri di uscita: aABuffer: TBytes; Result: Boolean
 //** Scopo: Ricevere esattamente iACount byte nel buffer.
-//** Data Ultima Modifica: 27/11/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: prima di ogni recv aspetta i dati con select per al
 //** massimo POLL_MS, cosi' si accorge entro un quarto di secondo che il
-//** thread deve terminare (restituisce False). La chiusura della connessione
-//** o un errore sollevano EGrpcError.
+//** thread deve terminare (restituisce False). Mentre aspetta invia i
+//** comandi chiesti nel frattempo (SendPendingActions). La chiusura della
+//** connessione o un errore sollevano EGrpcError.
 //***********************************************************************************************************
 //***********************************************************************************************************
 function TTelemetryClient.bReadExact(var aABuffer: TBytes; iACount: Integer): Boolean;
@@ -973,7 +1087,10 @@ begin
         if iResult = SOCKET_ERROR_RESULT then
             raise EGrpcError.CreateFmt('errore di rete (select %d)', [WS_WSAGetLastError]);
         if iResult = 0 then
+        begin
+            SendPendingActions;
             Continue;
+        end;
         iResult := WS_recv(hFSocket, @aABuffer[iReceived], iACount - iReceived, 0);
         if iResult = 0 then
             raise EGrpcError.Create('il gioco ha chiuso la connessione');
@@ -991,11 +1108,13 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Eseguire la chiamata e leggere i frame finche' la connessione e' aperta.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 18/12/2026
 //***********************************************************************************************************
 //** Funzionamento: dopo StartCall pubblica lo stato csConnected (in attesa
 //** del primo pacchetto: csStreaming lo imposta il deposito), poi legge un
-//** frame alla volta:
+//** frame alla volta, inviando prima i comandi chiesti dall'interfaccia
+//** (SendPendingActions). I frame DATA, HEADERS e RST_STREAM degli stream
+//** dei comandi vanno a HandleActionFrame; quelli della telemetria:
 //**   DATA          dati della risposta (HandleData);
 //**   HEADERS       intestazioni o "trailer" (CheckCallHeaders): con
 //**                 END_STREAM la chiamata e' finita (es. passphrase errata
@@ -1017,12 +1136,16 @@ begin
     iFMessageLen := 0;
     iFStreamUnacked := 0;
     iFConnUnacked := 0;
+    aFCalls := nil;
+    iFNextStream := CALL_STREAM + 2;
     ResetHpack;
     StartCall;
+    bFSessionReady := True;
     oFStore.SetState(csConnected, '');
     SetLength(aHeader, 9);
     while not Terminated do
     begin
+        SendPendingActions;
         if not bReadExact(aHeader, 9) then
             Exit;
         iLength := (aHeader[0] shl 16) or (aHeader[1] shl 8) or aHeader[2];
@@ -1041,13 +1164,19 @@ begin
                     HandleData(iFlags, aPayload);
                     if (iFlags and FLAG_END_STREAM) <> 0 then
                         raise EGrpcError.Create('il gioco ha chiuso la telemetria');
-                end;
+                end
+                else if iStream <> 0 then
+                    HandleActionFrame(iType, iFlags, iStream, aPayload);
             FT_HEADERS:
                 if iStream = CALL_STREAM then
-                    CheckCallHeaders(iFlags, aPayload);
+                    CheckCallHeaders(iFlags, aPayload)
+                else if iStream <> 0 then
+                    HandleActionFrame(iType, iFlags, iStream, aPayload);
             FT_RST_STREAM:
                 if iStream = CALL_STREAM then
-                    raise EGrpcError.Create('il gioco ha annullato la telemetria');
+                    raise EGrpcError.Create('il gioco ha annullato la telemetria')
+                else if iStream <> 0 then
+                    HandleActionFrame(iType, iFlags, iStream, aPayload);
             FT_SETTINGS:
                 if (iFlags and FLAG_ACK) = 0 then
                     SendFrame(FT_SETTINGS, FLAG_ACK, 0, nil);
@@ -1374,6 +1503,243 @@ begin
             Move(aFMessage[iConsumed], aFMessage[0], iFMessageLen - iConsumed);
         Dec(iFMessageLen, iConsumed);
     end;
+end;
+
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TTelemetryClient.SendPendingActions
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Inviare al gioco i comandi chiesti dall'interfaccia.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: solo a chiamata della telemetria avviata. Per ogni
+//** richiesta del deposito apre un nuovo stream (numeri dispari crescenti):
+//** HEADERS con il percorso di TriggerGameAction e DATA con il messaggio e
+//** END_STREAM. Con troppi comandi gia' in attesa o un nome non valido la
+//** richiesta riceve subito un esito di errore.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TTelemetryClient.SendPendingActions;
+var
+    rRequest: TActionRequest;
+    rCall: TActionCall;
+begin
+    if not bFSessionReady or (hFSocket = INVALID_SOCKET_HANDLE) then
+        Exit;
+    while oFStore.bTakeActionRequest(rRequest) do
+    begin
+        if not bValidActionName(rRequest.sName) then
+        begin
+            oFStore.PublishActionResult(rRequest.iId, asUnknownAction);
+            Continue;
+        end;
+        if Length(aFCalls) >= MAX_ACTION_CALLS then
+        begin
+            oFStore.PublishActionResult(rRequest.iId, asRateLimited);
+            Continue;
+        end;
+        rCall := Default(TActionCall);
+        rCall.iStream := iFNextStream;
+        rCall.iId := rRequest.iId;
+        rCall.iGrpcStatus := -1;
+        Inc(iFNextStream, 2);
+        aFCalls := aFCalls + [rCall];
+        SendFrame(FT_HEADERS, FLAG_END_HEADERS, rCall.iStream, aRequestHeaders(iFPort, sFPassphrase,
+            TRIGGER_PATH));
+        SendFrame(FT_DATA, FLAG_END_STREAM, rCall.iStream, aTriggerMessage(rRequest.sName, rRequest.iHoldMs));
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TTelemetryClient.iFindCall
+//** Parametri di ingresso: iAStream: Cardinal
+//** Parametri di uscita: Result: Integer
+//** Scopo: Posizione in aFCalls del comando dello stream iAStream, -1 se non c'e'.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TTelemetryClient.iFindCall(iAStream: Cardinal): Integer;
+var
+    iItem: Integer;
+begin
+    for iItem := 0 to High(aFCalls) do
+        if aFCalls[iItem].iStream = iAStream then
+            Exit(iItem);
+    Result := -1;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TTelemetryClient.HandleActionFrame
+//** Parametri di ingresso: iAType, iAFlags: Byte; iAStream: Cardinal; aAPayload: TBytes
+//** Parametri di uscita: nessuno
+//** Scopo: Gestire un frame DATA, HEADERS o RST_STREAM di uno stream diverso da quello della telemetria.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento:
+//**   HEADERS     il blocco viene sempre decodificato (anche per uno stream
+//**               sconosciuto), perche' la tabella dinamica HPACK e' della
+//**               connessione; grpc-status e grpc-message restano al comando;
+//**   DATA        i dati si aggiungono alla risposta del comando (al massimo
+//**               MAX_ACTION_RESPONSE byte) e lo spazio viene restituito alla
+//**               finestra della connessione;
+//**   RST_STREAM  il server ha annullato il comando.
+//** Con END_STREAM (o RST_STREAM) il comando e' finito (FinishAction).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TTelemetryClient.HandleActionFrame(iAType, iAFlags: Byte; iAStream: Cardinal;
+    const aAPayload: TBytes);
+var
+    aBlock: TBytes;
+    iCall, iStart, iEnd, iStatus: Integer;
+    sMessage: string;
+begin
+    iCall := iFindCall(iAStream);
+    iStart := 0;
+    iEnd := Length(aAPayload);
+    case iAType of
+        FT_HEADERS:
+            begin
+                if ((iAFlags and FLAG_PADDED) <> 0) and (iEnd > 0) then
+                begin
+                    Dec(iEnd, aAPayload[0]);
+                    iStart := 1;
+                end;
+                if (iAFlags and FLAG_PRIORITY) <> 0 then
+                    Inc(iStart, 5);
+                if iEnd - iStart > MAX_HEADER_BLOCK then
+                    raise EGrpcError.Create('intestazioni della risposta troppo grandi');
+                iStatus := -1;
+                sMessage := '';
+                if iEnd > iStart then
+                begin
+                    aBlock := Copy(aAPayload, iStart, iEnd - iStart);
+                    DecodeHeaders(aBlock, iStatus, sMessage);
+                end;
+                if (iCall >= 0) and (iStatus >= 0) then
+                begin
+                    aFCalls[iCall].iGrpcStatus := iStatus;
+                    aFCalls[iCall].sGrpcMessage := sMessage;
+                end;
+            end;
+        FT_DATA:
+            begin
+                if ((iAFlags and FLAG_PADDED) <> 0) and (iEnd > 0) then
+                begin
+                    Dec(iEnd, aAPayload[0]);
+                    iStart := 1;
+                end;
+                if (iCall >= 0) and (iEnd > iStart) and
+                    (Length(aFCalls[iCall].aData) + iEnd - iStart <= MAX_ACTION_RESPONSE) then
+                    aFCalls[iCall].aData := aFCalls[iCall].aData + Copy(aAPayload, iStart, iEnd - iStart);
+                Inc(iFConnUnacked, Length(aAPayload));
+                if iFConnUnacked >= WINDOW_REFILL then
+                begin
+                    SendWindowUpdate(0, iFConnUnacked);
+                    iFConnUnacked := 0;
+                end;
+            end;
+        FT_RST_STREAM:
+            if iCall >= 0 then
+            begin
+                if aFCalls[iCall].iGrpcStatus < 0 then
+                    aFCalls[iCall].iGrpcStatus := 13;
+                FinishAction(iCall);
+                Exit;
+            end;
+    end;
+    if (iCall >= 0) and ((iAFlags and FLAG_END_STREAM) <> 0) then
+        FinishAction(iCall);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TTelemetryClient.FinishAction
+//** Parametri di ingresso: iAIndex: Integer
+//** Parametri di uscita: nessuno
+//** Scopo: Pubblicare l'esito del comando in posizione iAIndex e toglierlo dall'elenco.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: grpc-status 0 = risposta valida: si legge il messaggio
+//** TriggerGameActionResponse (campo 1 status, campo 2 message); senza
+//** messaggio il comando vale come fallito. UNIMPLEMENTED = il gioco non ha
+//** i comandi (asUnsupported); gli altri codici = asRejected con il testo
+//** di grpc-message.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TTelemetryClient.FinishAction(iAIndex: Integer);
+var
+    rCall: TActionCall;
+    rReader: TProtoReader;
+    iField, iSize, iGameStatus: Integer;
+    sText: string;
+    eStatus: TActionStatus;
+begin
+    rCall := aFCalls[iAIndex];
+    Delete(aFCalls, iAIndex, 1);
+    sText := rCall.sGrpcMessage;
+    case rCall.iGrpcStatus of
+        0:
+            begin
+                iGameStatus := 0;
+                if Length(rCall.aData) >= 5 then
+                begin
+                    iSize := (rCall.aData[1] shl 24) or (rCall.aData[2] shl 16) or (rCall.aData[3] shl 8) or
+                        rCall.aData[4];
+                    if (rCall.aData[0] = 0) and (iSize >= 0) and (iSize <= Length(rCall.aData) - 5) then
+                        try
+                            if iSize > 0 then
+                            begin
+                                rReader := TProtoReader.rCreate(@rCall.aData[5], iSize);
+                                while rReader.bNextField(iField) do
+                                    case iField of
+                                        1:
+                                            iGameStatus := Integer(rReader.iReadVarint);
+                                        2:
+                                            sText := rReader.sReadString;
+                                    else
+                                        rReader.SkipField;
+                                    end;
+                            end;
+                        except
+                            on EProtoError do
+                                iGameStatus := 0;
+                        end;
+                end;
+                eStatus := eActionStatusOf(iGameStatus);
+            end;
+        GRPC_UNIMPLEMENTED:
+            eStatus := asUnsupported;
+    else
+        eStatus := asRejected;
+    end;
+    oFStore.PublishActionResult(rCall.iId, eStatus, sText);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TTelemetryClient.FailPendingActions
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Dare l'esito asNoResponse ai comandi ancora senza risposta (connessione chiusa).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TTelemetryClient.FailPendingActions;
+var
+    rCall: TActionCall;
+begin
+    for rCall in aFCalls do
+        oFStore.PublishActionResult(rCall.iId, asNoResponse);
+    aFCalls := nil;
 end;
 
 end.

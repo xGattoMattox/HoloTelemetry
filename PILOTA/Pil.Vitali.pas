@@ -4,7 +4,7 @@
 //** Nome unit: Pil.Vitali
 //** Scopo: Widget "Parametri vitali" in stile bio-monitor: salute, ossigeno, fame, sete,
 //**        temperatura corporea, battito, gravita' percepita e stato del personaggio.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 25/12/2026
 //***********************************************************************************************************
 //** Funzionamento: legge il blocco actor della telemetria (ActorVitals e
 //** ActorState). Disegno "2D futuristico" (anteprima approvata, simile alla
@@ -23,13 +23,10 @@
 //**   - in basso la traccia ECG con il battito accanto alla scritta ECG
 //**     (della stessa grandezza): la traccia scorre al ritmo dei battiti
 //**     ricevuti (e' un dato, non un effetto); senza battito e' piatta.
-//** Allarme: quando un indicatore e' al 50% o meno lo schermo dell'MFD
-//** lampeggia nel suo colore (dScreenFlash), una volta ogni 10 secondi; al
-//** 20% o meno ogni 2 secondi, al 10% o meno ogni mezzo secondo. Con piu'
-//** indicatori in allarme vale il piu' importante: salute, ossigeno, fame,
-//** sete. Un lampeggio vira verso il colore in 0,15 s, lo tiene 0,15 s e
-//** torna in 0,25 s (meta' dei tempi con il periodo di mezzo secondo); lo
-//** schermo arriva al 55% del colore (MFD_FLASH_ALPHA in Holo.Widget).
+//** Allarme: il lampeggio dello schermo quando un indicatore e' al 50% o
+//** meno non e' piu' di questo widget: e' comune a tutti gli MFD
+//** (TTelemetryWidget.dScreenFlash in Holo.Widget), con gli stessi colori
+//** degli indicatori.
 //** Il disegno e' fatto in un riquadro di riferimento di
 //** DESIGN_W x DESIGN_H unita', scalato e centrato nell'area ricevuta.
 //** Lo schema del gioco non indica le unita' di misura: i valori sono
@@ -60,24 +57,12 @@ const
     SEG_H = 12;
     SEG_GAP = 3;
     COL_BOTTOM = 191;
-    /// allarme: soglie (percentuale, dal valore in giu') e periodo del lampeggio (secondi)
-    ALARM_1_LEVEL = 50;
-    ALARM_1_PERIOD = 10;
-    ALARM_2_LEVEL = 20;
-    ALARM_2_PERIOD = 2;
-    ALARM_3_LEVEL = 10;
-    ALARM_3_PERIOD = 0.5;
-    /// forma di un lampeggio (secondi): salita verso il colore, tenuta al massimo, ritorno;
-    /// con un periodo di FLASH_SHORT_PERIOD o meno e' dimezzata, per non riempire tutto il periodo
-    FLASH_RISE = 0.15;
-    FLASH_HOLD = 0.15;
-    FLASH_FALL = 0.25;
-    FLASH_SHORT_PERIOD = 0.5;
-    /// colori degli indicatori (fissi, non seguono la skin: sono un codice)
-    COLOR_HEALTH = $FFFF4F5E;
-    COLOR_OXYGEN = $FF3D8EFF;
-    COLOR_HUNGER = $FF3EE07F;
-    COLOR_THIRST = $FFFFD23A;
+    /// colori degli indicatori (fissi, non seguono la skin: sono un codice; gli stessi del lampeggio
+    /// d'allarme degli MFD, in Holo.Widget)
+    COLOR_HEALTH = VITAL_COLOR_HEALTH;
+    COLOR_OXYGEN = VITAL_COLOR_OXYGEN;
+    COLOR_HUNGER = VITAL_COLOR_HUNGER;
+    COLOR_THIRST = VITAL_COLOR_THIRST;
     COLOR_ECG = $FF55FF9A;
     /// colori del crime stat, dal livello 0 al 5 (oltre vale il 5), e opacita' del riempimento dello scudo
     CRIME_COLORS: array[0..5] of TAlphaColor = ($FF3EE07F, $FFFFD23A, $FFFFB02E, $FFFF7A3A, $FFFF4F5E,
@@ -88,7 +73,7 @@ const
     ECG_BEAT: array[0..17] of Single = (0, 0, -3, 0, 0, 4, -34, 18, 0, 0, -6, 0, 0, 0, 0, 0, 0, 0);
 
 type
-    /// Indicatori del widget, da sinistra a destra e dal piu' al meno importante (allarme).
+    /// Indicatori del widget, da sinistra a destra.
     TVitalBar = (vbHealth, vbOxygen, vbHunger, vbThirst);
 
     TPilotVitalsWidget = class(TTelemetryWidget)
@@ -96,11 +81,7 @@ type
         aFShown: array[TVitalBar] of Single;    // frazioni mostrate (animate)
         aFTarget: array[TVitalBar] of Single;   // frazioni ricevute
         dFEcgPhase: Single;                     // battiti trascorsi (scorrimento della traccia ECG)
-        dFFlashClock: Single;                   // secondi dall'inizio dell'allarme attuale
-        dFFlashPeriod: Single;                  // periodo del lampeggio attuale (0 = nessun allarme)
-        eFFlashBar: TVitalBar;                  // indicatore dell'allarme attuale
         function sBarLabel(eABar: TVitalBar): string;
-        procedure UpdateAlarm;
         function sStateText: string;
     protected
         procedure Animate(dADeltaT: Single; bAAnimate: Boolean); override;
@@ -113,7 +94,6 @@ type
         class function iDefaultHeight: Integer; override;
         class function bHasDataIn(const rAFrame: TTelemetryFrame): Boolean; override;
         procedure UpdateFromTelemetry(const rAFrame: TTelemetryFrame; bAConnected: Boolean); override;
-        function dScreenFlash(out iAColor: TAlphaColor): Single; override;
     end;
 
 const
@@ -203,11 +183,12 @@ end;
 //** Nome procedura: TPilotVitalsWidget.UpdateFromTelemetry
 //** Parametri di ingresso: rAFrame: TTelemetryFrame; bAConnected: Boolean
 //** Parametri di uscita: nessuno
-//** Scopo: Ricavare dal pacchetto le frazioni da mostrare nelle colonne e l'allarme.
-//** Data Ultima Modifica: 06/12/2026
+//** Scopo: Ricavare dal pacchetto le frazioni da mostrare nelle colonne.
+//** Data Ultima Modifica: 25/12/2026
 //***********************************************************************************************************
-//** Funzionamento: senza dati le colonne tornano a zero e l'allarme si
-//** spegne; con i dati aggiorna l'allarme (UpdateAlarm).
+//** Funzionamento: senza dati le colonne tornano a zero. L'allarme dei
+//** parametri vitali e il lampeggio dello schermo sono comuni a tutti gli
+//** MFD (TTelemetryWidget in Holo.Widget).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TPilotVitalsWidget.UpdateFromTelemetry(const rAFrame: TTelemetryFrame; bAConnected: Boolean);
@@ -219,100 +200,12 @@ begin
     begin
         for eBar := Low(TVitalBar) to High(TVitalBar) do
             aFTarget[eBar] := 0;
-        dFFlashPeriod := 0;
         Exit;
     end;
     aFTarget[vbHealth] := rAFrame.rActor.rHealth.dRatio;
     aFTarget[vbOxygen] := rAFrame.rActor.rOxygen.dRatio;
     aFTarget[vbHunger] := rAFrame.rActor.rHunger.dRatio;
     aFTarget[vbThirst] := rAFrame.rActor.rThirst.dRatio;
-    UpdateAlarm;
-end;
-
-//***********************************************************************************************************
-//***********************************************************************************************************
-//** Autore: Citizen GattoMatto
-//** Nome procedura: TPilotVitalsWidget.UpdateAlarm
-//** Parametri di ingresso: nessuno
-//** Parametri di uscita: nessuno
-//** Scopo: Scegliere l'indicatore in allarme e il periodo del lampeggio dello schermo.
-//** Data Ultima Modifica: 06/12/2026
-//***********************************************************************************************************
-//** Funzionamento: scorre gli indicatori dal piu' importante (salute,
-//** ossigeno, fame, sete) e prende il primo con la percentuale ricevuta,
-//** arrotondata come quella mostrata, al 50% o meno: il periodo e'
-//** ALARM_3_PERIOD al 10% o meno, ALARM_2_PERIOD al 20% o meno, altrimenti
-//** ALARM_1_PERIOD. Nessuno in allarme: periodo 0. Se l'allarme cambia
-//** (indicatore o periodo) l'orologio riparte, cosi' il primo lampeggio e'
-//** subito.
-//***********************************************************************************************************
-//***********************************************************************************************************
-procedure TPilotVitalsWidget.UpdateAlarm;
-var
-    eBar, eAlarm: TVitalBar;
-    iPercent: Integer;
-    dPeriod: Single;
-begin
-    dPeriod := 0;
-    eAlarm := vbHealth;
-    for eBar := Low(TVitalBar) to High(TVitalBar) do
-    begin
-        iPercent := Round(EnsureRange(aFTarget[eBar], 0, 1) * 100);
-        if iPercent > ALARM_1_LEVEL then
-            Continue;
-        if iPercent <= ALARM_3_LEVEL then
-            dPeriod := ALARM_3_PERIOD
-        else if iPercent <= ALARM_2_LEVEL then
-            dPeriod := ALARM_2_PERIOD
-        else
-            dPeriod := ALARM_1_PERIOD;
-        eAlarm := eBar;
-        Break;
-    end;
-    if (dPeriod <> dFFlashPeriod) or (eAlarm <> eFFlashBar) then
-        dFFlashClock := 0;
-    dFFlashPeriod := dPeriod;
-    eFFlashBar := eAlarm;
-end;
-
-//***********************************************************************************************************
-//***********************************************************************************************************
-//** Autore: Citizen GattoMatto
-//** Nome funzione: TPilotVitalsWidget.dScreenFlash
-//** Parametri di ingresso: nessuno
-//** Parametri di uscita: iAColor: TAlphaColor; Result: Single
-//** Scopo: Intensita' (0..1) e colore del lampeggio dello schermo dell'MFD per l'allarme.
-//** Data Ultima Modifica: 06/12/2026
-//***********************************************************************************************************
-//** Funzionamento: all'inizio di ogni periodo (dFFlashPeriod) l'intensita'
-//** sale da 0 a 1 in FLASH_RISE secondi, resta a 1 per FLASH_HOLD e torna a
-//** 0 in FLASH_FALL (0,55 secondi in tutto); per il resto del periodo e' 0.
-//** Con un periodo di FLASH_SHORT_PERIOD o meno i tre tempi sono dimezzati,
-//** cosi' lo schermo non resta sempre colorato. Il colore e' quello
-//** dell'indicatore in allarme. Nessun allarme: 0.
-//***********************************************************************************************************
-//***********************************************************************************************************
-function TPilotVitalsWidget.dScreenFlash(out iAColor: TAlphaColor): Single;
-var
-    dTime, dFactor, dRise, dHold, dFall: Single;
-begin
-    iAColor := BarColor[eFFlashBar];
-    Result := 0;
-    if not bHasData or (dFFlashPeriod <= 0) then
-        Exit;
-    dFactor := 1;
-    if dFFlashPeriod <= FLASH_SHORT_PERIOD then
-        dFactor := 0.5;
-    dRise := FLASH_RISE * dFactor;
-    dHold := FLASH_HOLD * dFactor;
-    dFall := FLASH_FALL * dFactor;
-    dTime := dFFlashClock - Floor(dFFlashClock / dFFlashPeriod) * dFFlashPeriod;
-    if dTime < dRise then
-        Result := dTime / dRise
-    else if dTime < dRise + dHold then
-        Result := 1
-    else if dTime < dRise + dHold + dFall then
-        Result := 1 - (dTime - dRise - dHold) / dFall;
 end;
 
 //***********************************************************************************************************
@@ -321,13 +214,11 @@ end;
 //** Nome procedura: TPilotVitalsWidget.Animate
 //** Parametri di ingresso: dADeltaT: Single; bAAnimate: Boolean
 //** Parametri di uscita: nessuno
-//** Scopo: Avvicinare le colonne mostrate ai valori ricevuti, far scorrere la traccia ECG e
-//**        avanzare l'orologio del lampeggio d'allarme.
-//** Data Ultima Modifica: 06/12/2026
+//** Scopo: Avvicinare le colonne mostrate ai valori ricevuti e far scorrere la traccia ECG.
+//** Data Ultima Modifica: 25/12/2026
 //***********************************************************************************************************
 //** Funzionamento: la traccia avanza di un battito ogni 60 / battito secondi
-//** (il ritmo ricevuto dal gioco); senza battito resta ferma. L'orologio del
-//** lampeggio avanza sempre, anche senza animazioni: e' un allarme.
+//** (il ritmo ricevuto dal gioco); senza battito resta ferma.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TPilotVitalsWidget.Animate(dADeltaT: Single; bAAnimate: Boolean);
@@ -341,9 +232,6 @@ begin
             aFShown[eBar] := aFTarget[eBar];
     if bHasData and (rFFrame.rActor.dHeartRate > 0) then
         dFEcgPhase := Frac(dFEcgPhase + dADeltaT * rFFrame.rActor.dHeartRate / 60);
-    dFFlashClock := dFFlashClock + dADeltaT;
-    if dFFlashClock > 3600 then
-        dFFlashClock := dFFlashClock - 3600;
 end;
 
 //***********************************************************************************************************
@@ -430,7 +318,7 @@ end;
 //** Parametri di ingresso: rARect: TRectF; dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare temperatura, gravita', stato del personaggio, colonne e traccia ECG.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
 //** Funzionamento: tutte le misure sono nel riquadro di riferimento
 //** DESIGN_W x DESIGN_H e passano dalle funzioni dX / dY / dS, che le scalano
@@ -439,8 +327,9 @@ end;
 //** frazione mostrata sono nel colore dell'indicatore, gli altri nel colore
 //** attenuato della skin; il primo non pieno si riempie dal basso per la
 //** parte raggiunta, al 55%. Il lampeggio d'allarme non e' qui: e' lo
-//** schermo dell'MFD (dScreenFlash). Senza dati i valori sono "--" e la
-//** traccia ECG e' piatta.
+//** schermo dell'MFD, comune a tutti (TTelemetryWidget.dScreenFlash). Senza dati i valori sono "--" e la
+//** traccia ECG e' piatta. Con l'aspetto "Contenuto: 3D" (b3D) ogni colonna
+//** e' un tubo di vetro riempito di liquido (DrawTube3D).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TPilotVitalsWidget.PaintContent(const rARect: TRectF; dAOpacity: Single);
@@ -628,8 +517,15 @@ begin
         dRatio := EnsureRange(aFShown[eBar], 0, 1) * SEG_COUNT;
         iFull := Trunc(dRatio + 0.001);
         dPart := dRatio - iFull;
+        // aspetto 3D: un tubo di vetro riempito di liquido al posto dei segmenti
+        if b3D then
+            DrawTube3D(rR(dLeft + 4, COL_BOTTOM - SEG_COUNT * SEG_H - (SEG_COUNT - 1) * SEG_GAP + 6,
+                dLeft + COL_W - 4, COL_BOTTOM - 4), EnsureRange(aFShown[eBar], 0, 1), BarColor[eBar],
+                dAOpacity);
         for iSegment := 0 to SEG_COUNT - 1 do
         begin
+            if b3D then
+                Break;
             dTop := COL_BOTTOM - (iSegment + 1) * SEG_H - iSegment * SEG_GAP;
             if iSegment < iFull then
             begin

@@ -3,7 +3,7 @@
 //** Autore: Citizen GattoMatto
 //** Nome unit: Holo.Config
 //** Scopo: Configurazione di HoloTelemetry e persistenza nel file .ini.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 29/12/2026
 //***********************************************************************************************************
 //** Funzionamento: il file si chiama come l'eseguibile (HoloTelemetry.ini) e si
 //** trova nella stessa cartella; viene letto all'avvio se esiste.
@@ -46,7 +46,10 @@
 //** Opzioni da riga di comando (bCmdLineOption): OPT_TEST_APP ("TestApp")
 //** avvia i widget con dati simulati, senza il gioco (vedi Holo.TestData);
 //** OPT_FIRST_BOOT ("FirstBoot") esegue la procedura del primo avvio anche
-//** se il .ini esiste gia' (vedi Holo.Main).
+//** se il .ini esiste gia' (vedi Holo.Main); OPT_TOUCH_LOG ("TouchLog")
+//** scrive il registro di diagnostica del tocco (HoloTelemetry.touch.log);
+//** OPT_LEAKS ("Leaks"), solo nella compilazione Debug, alla chiusura
+//** mostra la memoria non liberata (vedi HoloTelemetry.dpr).
 //***********************************************************************************************************
 //***********************************************************************************************************
 unit Holo.Config;
@@ -74,18 +77,26 @@ type
     ///                in una nave); le pagine senza dati vengono saltate.
     TWidgetVisibility = (wvAlways, wvWithData);
 
+    /// Preset del Corsair Xeneon Edge nell'elenco delle configurazioni del Setup (Holo.Presets):
+    ///   xpAsk : non ancora chiesto (all'avvio, se c'e' un Xeneon Edge, si chiede);
+    ///   xpYes : l'utente li vuole (compaiono solo se l'Xeneon Edge e' collegato);
+    ///   xpNo  : l'utente non li vuole (non si chiede piu').
+    TXeneonPresets = (xpAsk, xpYes, xpNo);
+
     /// Aspetto degli MFD (come in HoloInput):
     ///   wsPanel : pannello con sfondo, cornice, titolo e stato;
     ///   wsMfd   : come uno schermo multifunzione (MFD) del cockpit: cornice di
     ///             metallo in rilievo con tasti, schermo incassato con titolo,
     ///             stato e contenuto;
+    ///   wsMfdFlat : MFD piatto: stessa cornice, stessi tasti e stesse misure di
+    ///             wsMfd, ma a tinta unita, senza sfumature, luci ne' ombre;
     ///   wsMfdMilled : MFD con la cornice di metallo fresato: smussata con la luce
     ///             dall'alto a sinistra, schermo infossato a gradino, tasti in
     ///             rilievo e viti agli angoli (stesse misure di wsMfd);
     ///   wsMfdArmored : MFD corazzato militare: corpo grigio-verde con gli angoli
     ///             tagliati, maniglie ai lati (i lati sono un po' piu' larghi),
     ///             rivetti, strisce di pericolo e tasti in gomma.
-    TWidgetStyle = (wsPanel, wsMfd, wsMfdMilled, wsMfdArmored);
+    TWidgetStyle = (wsPanel, wsMfd, wsMfdFlat, wsMfdMilled, wsMfdArmored);
 
     /// Un MFD dell'elenco.
     TMfdEntry = record
@@ -95,6 +106,8 @@ type
         iX, iY: Integer;                    // posizione sul desktop (layout Personalizzato)
         iPage: Integer;                     // pagina mostrata (MFD multiplo)
         bDouble: Boolean;                   // formato rettangolare: le due pagine affiancate (MFD doppio)
+        bVertical: Boolean;                 // rettangolare verticale: le due pagine una sopra l'altra
+        bMaximized: Boolean;                // nel gruppo a tutto schermo su un altro monitor (TfrmMain)
     end;
 
 const
@@ -106,10 +119,17 @@ const
         'Personalizzato');
     VisibilityCaption: array[TWidgetVisibility] of string = ('Sempre visibile', 'Visibile se ci sono dati');
     VisibilityIniText: array[TWidgetVisibility] of string = ('Sempre', 'ConDati');
-    /// formato dell'MFD nel .ini (chiave Formato): False = quadrato, True = rettangolare (doppio)
+    /// formato dell'MFD nel .ini (chiave Formato): False = quadrato, True = rettangolare (doppio, pagine
+    /// affiancate); FORMAT_INI_VERTICAL = rettangolare verticale (doppio, pagine una sopra l'altra)
     FormatIniText: array[Boolean] of string = ('Quadrato', 'Rettangolare');
-    WidgetStyleIniText: array[TWidgetStyle] of string = ('Pannello', 'MFD', 'MFDFresato',
+    FORMAT_INI_VERTICAL = 'RettangolareVerticale';
+    WidgetStyleIniText: array[TWidgetStyle] of string = ('Pannello', 'MFD', 'MFDPiatto', 'MFDFresato',
         'MFDCorazzato');
+    /// valori della chiave PresetXeneon (preset del Corsair Xeneon Edge)
+    XeneonPresetsIniText: array[TXeneonPresets] of string = ('Chiedi', 'Si', 'No');
+    /// valori della chiave Contenuto (aspetto del contenuto dei widget)
+    CONTENT_FLAT = 'Piatto';
+    CONTENT_3D = '3D';
 
     /// versione dell'avviso legale del primo avvio (Holo.Disclaimer): aumentandola, chi aveva accettato
     /// una versione precedente lo rivede al prossimo avvio
@@ -117,8 +137,9 @@ const
 
     /// versione della configurazione del gioco (righe di user.cfg, Holo.GameSetup): aumentandola quando
     /// servono righe nuove, chi l'aveva gia' fatta se la vede riproporre al prossimo avvio
-    /// (2 = dati delle prestazioni, server.game.telemetry.debug.displayinfo)
-    GAME_SETUP_VERSION = 2;
+    /// (2 = dati delle prestazioni, server.game.telemetry.debug.displayinfo; 3 = comandi dagli MFD,
+    /// server.game.telemetry.trigger.actions.enabled)
+    GAME_SETUP_VERSION = 3;
 
     /// limiti delle dimensioni di un MFD (pixel)
     MFD_SIZE_MIN = 140;
@@ -131,6 +152,10 @@ const
     OPT_TEST_APP = 'TestApp';
     /// opzione da riga di comando: esegue la procedura del primo avvio
     OPT_FIRST_BOOT = 'FirstBoot';
+    /// opzione da riga di comando: registro di diagnostica del tocco (accanto all'exe)
+    OPT_TOUCH_LOG = 'TouchLog';
+    /// opzione da riga di comando (solo compilazione Debug): elenco della memoria non liberata alla chiusura
+    OPT_LEAKS = 'Leaks';
 
     /// cartella (accanto all'eseguibile) delle configurazioni dei widget salvate con un nome
     WIDGET_SET_FOLDER = 'Configurazioni';
@@ -146,13 +171,14 @@ type
         eLayout: TLayoutMode;
         sSkinId: string;
         eWidgetStyle: TWidgetStyle;  // pannello / MFD
-        bAutoSkin: Boolean;          // skin del costruttore della nave su cui si e' seduti
+        bContent3D: Boolean;         // contenuto dei widget: False = piatto, True = 3D
         iMargin: Integer;            // distanza degli MFD dal bordo dello schermo
         iSpacing: Integer;           // spazio tra gli MFD
         iDisplay: Integer;           // schermo degli MFD: 0 = principale, N = N-esimo schermo (Holo.UI)
         dOpacity: Single;            // opacita' globale dell'overlay (0.2..1)
         bAnimations: Boolean;        // dissolvenze e transizioni dei valori
         bShowBalance: Boolean;       // il registro eventi mostra il saldo aUEC (no per chi registra video)
+        bMfdCommands: Boolean;       // comandi dagli MFD: un clic su un elemento lo cambia nel gioco
         bStayOnTop: Boolean;
         bStartLocked: Boolean;       // all'avvio il layout e' bloccato (no = sbloccato, MFD modificabili)
         bDisclaimerAccepted: Boolean; // avviso del primo avvio (versione DISCLAIMER_VERSION) accettato
@@ -162,6 +188,10 @@ type
         sGameFolder: string;         // cartella del gioco scelta a mano ('' = ricerca automatica)
         iTelemetryPort: Integer;     // porta del server della telemetria del gioco
         sTelemetryPassphrase: string; // passphrase della telemetria ('' = non inviata)
+        /// configurazione da cui viene l'elenco degli MFD: "preset:<id>" per un preset incorporato
+        /// (Holo.Presets), il nome per una configurazione salvata, '' se nessuna
+        sActiveSet: string;
+        eXeneonPresets: TXeneonPresets; // preset del Corsair Xeneon Edge: da chiedere, voluti, non voluti
         aMfds: TArray<TMfdEntry>;
         constructor Create;
         procedure SetDefaults;
@@ -209,8 +239,11 @@ uses
 const
     DefLayout = lmCockpit;
     DefSkin = 'rsi';     // skin predefinita (RSI)
-    DefMargin = 20;
-    DefSpacing = 10;
+    /// margine dai bordi e spazio fra gli MFD: tutti e due oltre la distanza dell'aggancio magnetico
+    /// (MAGNET_DIST = 12 in Holo.Widget), cosi' al primo avvio e con Default gli MFD nascono staccati fra
+    /// loro e dai bordi dello schermo e non si attirano appena se ne sposta uno
+    DefMargin = 24;
+    DefSpacing = 24;
     MFD_SECTION = 'MFD.';
     /// sezioni dei widget delle versioni precedenti (lette come MFD singoli)
     OLD_WIDGET_SECTION = 'Widget.';
@@ -614,7 +647,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Riportare tutte le impostazioni ai valori di fabbrica.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 20/12/2026
 //***********************************************************************************************************
 //** Funzionamento: oltre ai parametri generali crea l'elenco predefinito
 //** degli MFD (SetDefaultMfds) con il layout Cockpit.
@@ -625,13 +658,14 @@ begin
     eLayout := DefLayout;
     sSkinId := DefSkin;
     eWidgetStyle := wsPanel;
-    bAutoSkin := True;
+    bContent3D := False;
     iMargin := DefMargin;
     iSpacing := DefSpacing;
     iDisplay := 0;
     dOpacity := 0.95;
     bAnimations := True;
     bShowBalance := True;
+    bMfdCommands := False;
     bStayOnTop := True;
     bStartLocked := False;
     bDisclaimerAccepted := False;
@@ -641,6 +675,8 @@ begin
     sGameFolder := '';
     iTelemetryPort := TLM_DEFAULT_PORT;
     sTelemetryPassphrase := '';
+    sActiveSet := '';
+    eXeneonPresets := xpAsk;
     SetDefaultMfds;
 end;
 
@@ -651,29 +687,33 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Sostituire l'elenco degli MFD con quello predefinito, ordinato per il layout Cockpit.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
-//** Funzionamento: dodici MFD con le dimensioni automatiche. Il layout
-//** Cockpit mette i primi sei nel blocco sinistro (pilota e volo) e gli altri
-//** nel destro (la nave), riga per riga, partendo dalla colonna esterna a
-//** sinistra e da quella interna a destra:
+//** Funzionamento: quattordici MFD con le dimensioni automatiche. Il layout
+//** Cockpit mette i primi sette nel blocco sinistro (pilota e volo) e gli
+//** altri nel destro (la nave), riga per riga, partendo dalla colonna
+//** esterna a sinistra e da quella interna a destra:
 //**            sinistra                          destra
-//**   Assistenze     | Strumenti di volo  ||  Stato della nave | Armi
+//**   Assistenze     | Strumenti di volo  ||  Stato della nave | Scudi e difese
 //**                  | + Viaggio quantico ||                   |
-//**   Ambiente       | Atterraggio        ||  Alimentazione    | Spie della nave
-//**   Registro event.| Parametri vitali   ||  Diagnostica      | Prestazioni
+//**   Ambiente       | Atterraggio        ||  Armi             | Spie della nave
+//**   Param. vitali  | Parametri vitali   ||  Alimentazione    | Diagnostica
+//**   (Mascotte)     |                    ||                   |
+//**   Registro event.|                    ||  Prestazioni      |
 //**   + Contratto    |                    ||                   |
 //** I widget arrivati con la 5.0.204 sono pagine in piu' di MFD esistenti
 //** (Viaggio quantico dopo gli Strumenti di volo, Contratto dopo il Registro
 //** eventi) oppure occupano il posto libero del blocco destro (Prestazioni,
-//** visibile solo quando il gioco invia le informazioni di debug), cosi' la
-//** divisione in due blocchi da sei resta la stessa.
+//** con i dati solo quando il gioco invia le informazioni di debug), cosi' la
+//** divisione in due blocchi resta la stessa. Parametri Vitali (Mascotte) e
+//** Scudi e difese hanno invece un MFD ciascuno, accanto ai Parametri vitali
+//** e allo Stato della nave.
 //** In alto le cose da guardare in volo e in combattimento, al centro la
 //** gestione, in basso quelle da consultare ogni tanto; le piu' guardate
 //** (strumenti di volo e stato della nave) stanno nelle colonne interne,
-//** vicino al centro dello schermo. Ambiente e Atterraggio compaiono solo
-//** quando ci sono i loro dati (a piedi / vicino al suolo), gli altri sono
-//** sempre visibili.
+//** vicino al centro dello schermo. Tutti sono "sempre visibili" (senza dati
+//** si attenuano ma restano leggibili, cosi' si possono sistemare anche a
+//** gioco spento); "visibile se ci sono dati" si sceglie nel Setup.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TAppConfig.SetDefaultMfds;
@@ -681,16 +721,18 @@ begin
     aMfds := nil;
     iAddMfd(['volo.assistenze'], wvAlways);
     iAddMfd(['volo.strumenti', 'volo.quantico'], wvAlways);
-    iAddMfd(['pil.ambiente'], wvWithData);
-    iAddMfd(['volo.atterraggio'], wvWithData);
-    iAddMfd(['pil.eventi', 'pil.contratto'], wvAlways);
+    iAddMfd(['pil.ambiente'], wvAlways);
+    iAddMfd(['volo.atterraggio'], wvAlways);
+    iAddMfd(['pil.mascotte'], wvAlways);
     iAddMfd(['pil.vitali'], wvAlways);
+    iAddMfd(['pil.eventi', 'pil.contratto'], wvAlways);
     iAddMfd(['nave.stato'], wvAlways);
+    iAddMfd(['nave.difese'], wvAlways);
     iAddMfd(['nave.armi'], wvAlways);
-    iAddMfd(['nave.energia'], wvAlways);
     iAddMfd(['nave.spie'], wvAlways);
+    iAddMfd(['nave.energia'], wvAlways);
     iAddMfd(['nave.diagnostica'], wvAlways);
-    iAddMfd(['pil.prestazioni'], wvWithData);
+    iAddMfd(['pil.prestazioni'], wvAlways);
 end;
 
 //***********************************************************************************************************
@@ -700,7 +742,7 @@ end;
 //** Parametri di ingresso: oASource: TAppConfig
 //** Parametri di uscita: nessuno
 //** Scopo: Copiare tutte le impostazioni da un'altra istanza (per lavorare su una copia annullabile).
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 20/12/2026
 //***********************************************************************************************************
 //** Funzionamento: l'elenco degli MFD e le liste delle pagine vengono
 //** copiati (Copy), non condivisi.
@@ -713,13 +755,14 @@ begin
     eLayout := oASource.eLayout;
     sSkinId := oASource.sSkinId;
     eWidgetStyle := oASource.eWidgetStyle;
-    bAutoSkin := oASource.bAutoSkin;
+    bContent3D := oASource.bContent3D;
     iMargin := oASource.iMargin;
     iSpacing := oASource.iSpacing;
     iDisplay := oASource.iDisplay;
     dOpacity := oASource.dOpacity;
     bAnimations := oASource.bAnimations;
     bShowBalance := oASource.bShowBalance;
+    bMfdCommands := oASource.bMfdCommands;
     bStayOnTop := oASource.bStayOnTop;
     bStartLocked := oASource.bStartLocked;
     bDisclaimerAccepted := oASource.bDisclaimerAccepted;
@@ -729,6 +772,8 @@ begin
     sGameFolder := oASource.sGameFolder;
     iTelemetryPort := oASource.iTelemetryPort;
     sTelemetryPassphrase := oASource.sTelemetryPassphrase;
+    sActiveSet := oASource.sActiveSet;
+    eXeneonPresets := oASource.eXeneonPresets;
     aMfds := Copy(oASource.aMfds);
     for iMfd := 0 to High(aMfds) do
         aMfds[iMfd].aPages := Copy(oASource.aMfds[iMfd].aPages);
@@ -796,7 +841,7 @@ end;
 //** Parametri di ingresso: sAFileName: string
 //** Parametri di uscita: nessuno
 //** Scopo: Leggere la configurazione dal file .ini.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 20/12/2026
 //***********************************************************************************************************
 //** Funzionamento: ogni chiave mancante mantiene il valore attuale (default),
 //** cosi' un .ini parziale resta valido. L'elenco degli MFD viene sostituito
@@ -816,6 +861,7 @@ var
     sSection, sText: string;
     eMode: TLayoutMode;
     eStyle: TWidgetStyle;
+    eXeneon: TXeneonPresets;
     iSection: Integer;
 
     //***********************************************************************************************************
@@ -850,13 +896,14 @@ begin
         for eStyle := Low(TWidgetStyle) to High(TWidgetStyle) do
             if SameText(sText, WidgetStyleIniText[eStyle]) then
                 eWidgetStyle := eStyle;
-        bAutoSkin := oIni.ReadBool(sSection, 'SkinAutomatica', bAutoSkin);
+        bContent3D := SameText(oIni.ReadString(sSection, 'Contenuto', CONTENT_FLAT), CONTENT_3D);
         iMargin := EnsureRange(oIni.ReadInteger(sSection, 'Margine', iMargin), 0, 500);
         iSpacing := EnsureRange(oIni.ReadInteger(sSection, 'Spaziatura', iSpacing), 0, 200);
         iDisplay := EnsureRange(oIni.ReadInteger(sSection, 'Schermo', iDisplay), 0, 16);
         dOpacity := EnsureRange(dIniToFloat(oIni.ReadString(sSection, 'Opacita', ''), dOpacity), 0.2, 1);
         bAnimations := oIni.ReadBool(sSection, 'Animazioni', bAnimations);
         bShowBalance := oIni.ReadBool(sSection, 'MostraSaldo', bShowBalance);
+        bMfdCommands := oIni.ReadBool(sSection, 'ComandiMFD', bMfdCommands);
         bStayOnTop := oIni.ReadBool(sSection, 'SempreInPrimoPiano', bStayOnTop);
         bStartLocked := oIni.ReadBool(sSection, 'AvviaBloccato', bStartLocked);
         // un avviso accettato in una versione precedente va accettato di nuovo
@@ -866,6 +913,12 @@ begin
         sLanguage := LowerCase(Trim(oIni.ReadString(sSection, 'Lingua', sLanguage)));
         if not bIsSafeFileId(sLanguage) then
             sLanguage := DEF_LANGUAGE;
+        sActiveSet := Copy(Trim(oIni.ReadString(sSection, 'ConfigurazioneAttiva', '')), 1,
+            MAX_WIDGET_SET_NAME + 20);
+        sText := oIni.ReadString(sSection, 'PresetXeneon', XeneonPresetsIniText[xpAsk]);
+        for eXeneon := Low(TXeneonPresets) to High(TXeneonPresets) do
+            if SameText(sText, XeneonPresetsIniText[eXeneon]) then
+                eXeneonPresets := eXeneon;
 
         sSection := 'Gioco';
         // una configurazione fatta con una versione precedente (righe di user.cfg mancanti) va riproposta
@@ -904,7 +957,7 @@ end;
 //** Parametri di ingresso: sAFileName: string
 //** Parametri di uscita: nessuno
 //** Scopo: Salvare la configurazione nel file .ini (UTF-8).
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 20/12/2026
 //***********************************************************************************************************
 //** Funzionamento: scrive in [Generale] anche NumeroMFD (quanti MFD ci sono,
 //** 0 compreso); cancella tutte le sezioni [MFD.N] presenti (e le
@@ -925,13 +978,19 @@ begin
         oIni.WriteString(sSection, 'Layout', LayoutIniText[eLayout]);
         oIni.WriteString(sSection, 'Skin', sSkinId);
         oIni.WriteString(sSection, 'StileWidget', WidgetStyleIniText[eWidgetStyle]);
-        oIni.WriteBool(sSection, 'SkinAutomatica', bAutoSkin);
+        if bContent3D then
+            oIni.WriteString(sSection, 'Contenuto', CONTENT_3D)
+        else
+            oIni.WriteString(sSection, 'Contenuto', CONTENT_FLAT);
+        // la skin automatica non c'e' piu': si toglie la chiave dei file vecchi
+        oIni.DeleteKey(sSection, 'SkinAutomatica');
         oIni.WriteInteger(sSection, 'Margine', iMargin);
         oIni.WriteInteger(sSection, 'Spaziatura', iSpacing);
         oIni.WriteInteger(sSection, 'Schermo', iDisplay);
         oIni.WriteString(sSection, 'Opacita', sFloatToIni(dOpacity));
         oIni.WriteBool(sSection, 'Animazioni', bAnimations);
         oIni.WriteBool(sSection, 'MostraSaldo', bShowBalance);
+        oIni.WriteBool(sSection, 'ComandiMFD', bMfdCommands);
         oIni.WriteBool(sSection, 'SempreInPrimoPiano', bStayOnTop);
         oIni.WriteBool(sSection, 'AvviaBloccato', bStartLocked);
         oIni.WriteBool(sSection, 'ControllaAggiornamenti', bCheckUpdates);
@@ -939,6 +998,8 @@ begin
         if bDisclaimerAccepted then
             oIni.WriteInteger(sSection, 'AvvisoVersione', DISCLAIMER_VERSION);
         oIni.WriteString(sSection, 'Lingua', sLanguage);
+        oIni.WriteString(sSection, 'ConfigurazioneAttiva', sActiveSet);
+        oIni.WriteString(sSection, 'PresetXeneon', XeneonPresetsIniText[eXeneonPresets]);
         oIni.WriteInteger(sSection, 'NumeroMFD', Length(aMfds));
 
         sSection := 'Gioco';
@@ -968,20 +1029,21 @@ end;
 //** Parametri di ingresso: oAIni: TMemIniFile
 //** Parametri di uscita: nessuno
 //** Scopo: Leggere l'elenco degli MFD dalle sezioni [MFD.1], [MFD.2], ... di un file .ini.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: sostituisce l'elenco con le sezioni [MFD.N] fino alla
 //** prima mancante (al massimo MAX_MFDS). Per ognuna: pagine (iAddMfd:
 //** quelle vuote vengono ignorate, una sezione senza pagine non aggiunge
 //** nulla), visibilita' (Sempre se mancante o sconosciuta), dimensioni,
-//** posizione, pagina mostrata e formato (rettangolare solo con due pagine,
-//** e allora la pagina mostrata e' la prima). Usata dal file principale
+//** posizione, pagina mostrata e formato (rettangolare o rettangolare
+//** verticale solo con due pagine, e allora la pagina mostrata e' la
+//** prima) e TuttoSchermo (nel gruppo a tutto schermo). Usata dal file principale
 //** (LoadFromFile) e dalle configurazioni dei widget (bLoadWidgetSet).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TAppConfig.ReadMfdSections(oAIni: TMemIniFile);
 var
-    sSection: string;
+    sSection, sFormat: string;
     iSection, iMfd: Integer;
     eVisibility: TWidgetVisibility;
 begin
@@ -1001,9 +1063,13 @@ begin
             aMfds[iMfd].iY := oAIni.ReadInteger(sSection, 'Y', 0);
             aMfds[iMfd].iPage := EnsureRange(oAIni.ReadInteger(sSection, 'Pagina', 0), 0,
                 High(aMfds[iMfd].aPages));
-            // l'MFD rettangolare (doppio) ha sempre due pagine, affiancate
-            aMfds[iMfd].bDouble := SameText(oAIni.ReadString(sSection, 'Formato', ''),
-                FormatIniText[True]) and (Length(aMfds[iMfd].aPages) = 2);
+            // l'MFD rettangolare (doppio) ha sempre due pagine, affiancate o una sopra l'altra
+            sFormat := oAIni.ReadString(sSection, 'Formato', '');
+            aMfds[iMfd].bVertical := SameText(sFormat, FORMAT_INI_VERTICAL);
+            aMfds[iMfd].bDouble := (SameText(sFormat, FormatIniText[True]) or aMfds[iMfd].bVertical) and
+                (Length(aMfds[iMfd].aPages) = 2);
+            aMfds[iMfd].bVertical := aMfds[iMfd].bVertical and aMfds[iMfd].bDouble;
+            aMfds[iMfd].bMaximized := oAIni.ReadBool(sSection, 'TuttoSchermo', False);
             if aMfds[iMfd].bDouble then
                 aMfds[iMfd].iPage := 0;
         end;
@@ -1018,12 +1084,14 @@ end;
 //** Parametri di ingresso: oAIni: TMemIniFile
 //** Parametri di uscita: nessuno
 //** Scopo: Scrivere l'elenco degli MFD nelle sezioni [MFD.1], [MFD.2], ... di un file .ini.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: cancella prima tutte le sezioni [MFD.N] presenti (cosi'
 //** un MFD tolto sparisce anche dal file), poi scrive una sezione per MFD:
 //** pagine separate da virgole, visibilita', larghezza e altezza, posizione,
-//** pagina mostrata e formato (rettangolare solo con due pagine). Non
+//** pagina mostrata e formato (rettangolare o RettangolareVerticale solo
+//** con due pagine, altrimenti Quadrato) e TuttoSchermo=1 se l'MFD e' nel
+//** gruppo a tutto schermo (altrimenti la chiave si toglie). Non
 //** scrive su disco: lo fa chi chiama (UpdateFile).
 //***********************************************************************************************************
 //***********************************************************************************************************
@@ -1052,8 +1120,15 @@ begin
         oAIni.WriteInteger(sSection, 'X', aMfds[iMfd].iX);
         oAIni.WriteInteger(sSection, 'Y', aMfds[iMfd].iY);
         oAIni.WriteInteger(sSection, 'Pagina', aMfds[iMfd].iPage);
-        oAIni.WriteString(sSection, 'Formato', FormatIniText[aMfds[iMfd].bDouble and
-            (Length(aMfds[iMfd].aPages) = 2)]);
+        if aMfds[iMfd].bMaximized then
+            oAIni.WriteBool(sSection, 'TuttoSchermo', True)
+        else
+            oAIni.DeleteKey(sSection, 'TuttoSchermo');
+        if aMfds[iMfd].bDouble and aMfds[iMfd].bVertical and (Length(aMfds[iMfd].aPages) = 2) then
+            oAIni.WriteString(sSection, 'Formato', FORMAT_INI_VERTICAL)
+        else
+            oAIni.WriteString(sSection, 'Formato', FormatIniText[aMfds[iMfd].bDouble and
+                (Length(aMfds[iMfd].aPages) = 2)]);
     end;
 end;
 

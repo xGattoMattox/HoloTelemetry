@@ -4,7 +4,7 @@
 //** Nome programma: HoloTelemetry
 //** Scopo: Overlay olografico a widget con i dati della telemetria di Star Citizen (programma
 //**        principale).
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 29/12/2026
 //***********************************************************************************************************
 //** Funzionamento: Delphi 13 CE - FireMonkey - Windows (Win64).
 //** Pensato per Star Citizen 5.0 e successivi (telemetria gRPC locale).
@@ -66,6 +66,7 @@ uses
     Holo.Updater in 'Holo.Updater.pas',
     Holo.Widget in 'Holo.Widget.pas',
     Holo.Ships in 'Holo.Ships.pas',
+    Holo.Presets in 'Holo.Presets.pas',
     //** skin (l'ordine e' quello del menu nel setup) *******************************************************
     Skin.RSI in 'SKINS\Skin.RSI.pas',
     Skin.Origin in 'SKINS\Skin.Origin.pas',
@@ -79,6 +80,7 @@ uses
     Skin.Tumbril in 'SKINS\Skin.Tumbril.pas',
     //** widget (l'ordine e' quello del primo avvio e dei menu del setup) ***********************************
     Pil.Vitali in 'PILOTA\Pil.Vitali.pas',
+    Pil.Mascotte in 'PILOTA\Pil.Mascotte.pas',
     Volo.Strumenti in 'VOLO\Volo.Strumenti.pas',
     Nave.Stato in 'NAVE\Nave.Stato.pas',
     Nave.Energia in 'NAVE\Nave.Energia.pas',
@@ -101,8 +103,11 @@ begin
     // dopo un aggiornamento: aspetta la chiusura della versione precedente e la ripulisce
     FinishPendingUpdate;
 {$IFDEF DEBUG}
-    // in Debug, alla chiusura, FastMM elenca la memoria non liberata (nessun messaggio = nessuna perdita)
-    ReportMemoryLeaksOnShutdown := True;
+    // in Debug, solo con "-o Leaks", alla chiusura FastMM elenca la memoria non liberata (nessun messaggio =
+    // nessuna perdita). Non e' piu' sempre attivo: il messaggio arriva dopo che le finestre sono sparite
+    // (anche dalla barra delle applicazioni) e finche' non lo si chiude il processo resta aperto e tiene
+    // bloccato HoloTelemetry.exe ("F2039 Could not create output file" alla compilazione successiva)
+    ReportMemoryLeaksOnShutdown := bCmdLineOption(OPT_LEAKS);
 {$ENDIF}
     Application.Initialize;
     Application.CreateForm(TfrmMain, frmMain);

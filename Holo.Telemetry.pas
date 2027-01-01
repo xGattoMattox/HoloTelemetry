@@ -4,7 +4,7 @@
 //** Nome unit: Holo.Telemetry
 //** Scopo: Dati della telemetria di Star Citizen: modello, decodifica dei messaggi e deposito
 //**        condiviso tra il thread di rete e l'interfaccia.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
 //** Funzionamento: il gioco (dalla versione 5.0) trasmette circa 20 volte al
 //** secondo un messaggio TelemetryStreamResponse (pacchetto
@@ -290,6 +290,35 @@ type
     ///   csAuthFailed  il gioco ha rifiutato la passphrase (mancante o errata), nuovo tentativo a breve.
     TConnectionState = (csConnecting, csConnected, csStreaming, csAuthFailed);
 
+    /// Esito di un comando inviato al gioco (TriggerGameAction, dalla PTU 5.0.205):
+    ///   asOk             eseguito;
+    ///   asUnknownAction  azione sconosciuta o non ammessa;
+    ///   asMapInactive    la mappa dei comandi dell'azione non e' attiva (es. non seduti ai comandi);
+    ///   asRateLimited    stessa azione ripetuta troppo presto;
+    ///   asFailed         il gioco non e' riuscito a eseguirla;
+    ///   asHoldNotAllowed l'azione non si puo' tenere premuta;
+    ///   asFiltered       comandi esterni disattivati nel gioco (o azione filtrata);
+    ///   asUnsupported    la versione del gioco non ha il comando (gRPC UNIMPLEMENTED);
+    ///   asRejected       altro rifiuto gRPC (es. passphrase);
+    ///   asNoResponse     nessuna risposta (connessione caduta o richiesta scaduta).
+    TActionStatus = (asOk, asUnknownAction, asMapInactive, asRateLimited, asFailed, asHoldNotAllowed,
+        asFiltered, asUnsupported, asRejected, asNoResponse);
+
+    /// Comando da inviare al gioco (letto dal thread di rete).
+    TActionRequest = record
+        iId: Integer;           // numero della richiesta (per ritrovarne l'esito)
+        sName: string;          // nome dell'azione (es. v_ifcs_gsafe_on)
+        iHoldMs: Cardinal;      // durata della pressione (0 = pressione semplice)
+        iTick: UInt64;          // momento della richiesta (TThread.GetTickCount64)
+    end;
+
+    /// Esito di un comando, in attesa che l'interfaccia lo legga.
+    TActionResult = record
+        iId: Integer;
+        eStatus: TActionStatus;
+        sMessage: string;
+    end;
+
     /// Deposito condiviso tra il thread di rete e l'interfaccia (protetto da una sezione critica).
     TTelemetryStore = class
     private
@@ -302,6 +331,9 @@ type
         sFMessage: string;
         iFLastGameSeq: Int64;       // numero progressivo dell'ultimo pacchetto (0 = nessuno)
         iFLostFrames: Int64;        // pacchetti persi dall'avvio (salti nel numero progressivo)
+        aFRequests: TArray<TActionRequest>; // comandi da inviare (il piu' vecchio per primo)
+        aFResults: TArray<TActionResult>;   // esiti non ancora letti
+        iFLastActionId: Integer;    // ultimo numero di richiesta assegnato
     public
         constructor Create;
         destructor Destroy; override;
@@ -316,6 +348,15 @@ type
         function sMessage: string;
         /// Millisecondi dall'ultimo pacchetto (High(Int64) se non ne e' mai arrivato uno).
         function iMsSinceFrame: Int64;
+        /// Interfaccia: accoda il comando sAName da inviare al gioco; restituisce il numero della richiesta.
+        function iRequestAction(const sAName: string; iAHoldMs: Cardinal = 0): Integer;
+        /// Thread di rete: preleva il comando successivo da inviare; False se non ce ne sono. Le richieste
+        /// piu' vecchie di ACTION_MAX_AGE_MS non vengono inviate: ricevono l'esito asNoResponse.
+        function bTakeActionRequest(out rARequest: TActionRequest): Boolean;
+        /// Thread di rete: esito del comando iAId.
+        procedure PublishActionResult(iAId: Integer; eAStatus: TActionStatus; const sAMessage: string = '');
+        /// Interfaccia: esito del comando iAId se e' arrivato (lo toglie dalla coda).
+        function bTakeActionResult(iAId: Integer; out eAStatus: TActionStatus; out sAMessage: string): Boolean;
     end;
 
 const
@@ -333,6 +374,9 @@ const
     TLM_DEFAULT_PORT = 2942;
     /// file con le correzioni dei numeri dei campi (accanto all'exe)
     FIELD_TAGS_FILE = 'HoloTelemetry.campi.ini';
+    /// eta' massima di un comando non ancora inviato: piu' vecchio non parte piu' (es. dopo una
+    /// riconnessione), perche' eseguirlo in ritardo sorprenderebbe il giocatore
+    ACTION_MAX_AGE_MS = 2000;
 
 /// Decodifica un messaggio TelemetryStreamResponse in rAFrame (che deve arrivare azzerato).
 procedure DecodeTelemetry(pAData: PByte; iASize: Integer; var rAFrame: TTelemetryFrame);
@@ -342,8 +386,8 @@ function iLoadFieldTags(const sAFileName: string): Integer;
 function iFieldTag(eAField: TTlmField): Integer;
 /// Porta un valore espresso come frazione (0..1) o come percentuale (0..100) nell'intervallo 0..1.
 function dNormalizeRatio(dAValue: Single): Single;
-/// Id della skin (Holo.Skins) del costruttore della nave, '' se non riconosciuto.
-function sManufacturerSkinId(const sAManufacturer: string): string;
+/// Esito di TriggerGameActionResponse.status (enum TriggerGameActionStatus del gioco).
+function eActionStatusOf(iAStatus: Integer): TActionStatus;
 
 implementation
 
@@ -367,12 +411,8 @@ const
 
     /// eventi conservati al massimo tra due letture dell'interfaccia
     MAX_PENDING_EVENTS = 256;
-
-    /// costruttori (parte del nome, minuscolo) -> skin
-    MANUFACTURER_SKINS: array[0..9, 0..1] of string = (
-        ('roberts space', 'rsi'), ('origin', 'origin'), ('drake', 'drake'), ('anvil', 'anvil'),
-        ('aegis', 'aegis'), ('musashi', 'misc'), ('crusader', 'crusader'), ('argo', 'argo'),
-        ('consolidated outland', 'cnou'), ('tumbril', 'tumbril'));
+    /// comandi in coda e esiti non letti al massimo (i piu' vecchi vengono scartati)
+    MAX_PENDING_ACTIONS = 16;
 
 var
     aGFieldTags: array[TTlmField] of Integer;
@@ -454,34 +494,6 @@ begin
     if dAValue > 1.0001 then
         dAValue := dAValue / 100;
     Result := EnsureRange(dAValue, 0, 1);
-end;
-
-//***********************************************************************************************************
-//***********************************************************************************************************
-//** Autore: Citizen GattoMatto
-//** Nome funzione: sManufacturerSkinId
-//** Parametri di ingresso: sAManufacturer: string
-//** Parametri di uscita: Result: string
-//** Scopo: Skin che corrisponde al costruttore della nave (per la skin automatica).
-//** Data Ultima Modifica: 27/11/2026
-//***********************************************************************************************************
-//** Funzionamento: cerca nel nome del costruttore, senza distinguere
-//** maiuscole e minuscole, una delle parole di MANUFACTURER_SKINS (es.
-//** "Drake Interplanetary" -> drake); '' se nessuna corrisponde.
-//***********************************************************************************************************
-//***********************************************************************************************************
-function sManufacturerSkinId(const sAManufacturer: string): string;
-var
-    iRow: Integer;
-    sLower: string;
-begin
-    Result := '';
-    sLower := LowerCase(sAManufacturer);
-    if sLower = '' then
-        Exit;
-    for iRow := Low(MANUFACTURER_SKINS) to High(MANUFACTURER_SKINS) do
-        if Pos(MANUFACTURER_SKINS[iRow, 0], sLower) > 0 then
-            Exit(MANUFACTURER_SKINS[iRow, 1]);
 end;
 
 //***********************************************************************************************************
@@ -1796,6 +1808,181 @@ begin
             Result := Int64(TThread.GetTickCount64 - iFFrameTick);
     finally
         oFLock.Leave;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TTelemetryStore.iRequestAction
+//** Parametri di ingresso: sAName: string; iAHoldMs: Cardinal
+//** Parametri di uscita: Result: Integer
+//** Scopo: Accodare un comando da inviare al gioco (chiamata dall'interfaccia).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: assegna il numero della richiesta (sempre crescente) e la
+//** aggiunge in fondo alla coda; con la coda piena la richiesta piu' vecchia
+//** riceve subito l'esito asNoResponse e viene tolta.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TTelemetryStore.iRequestAction(const sAName: string; iAHoldMs: Cardinal): Integer;
+var
+    rRequest: TActionRequest;
+begin
+    oFLock.Enter;
+    try
+        Inc(iFLastActionId);
+        rRequest.iId := iFLastActionId;
+        rRequest.sName := sAName;
+        rRequest.iHoldMs := iAHoldMs;
+        rRequest.iTick := TThread.GetTickCount64;
+        if Length(aFRequests) >= MAX_PENDING_ACTIONS then
+        begin
+            aFResults := aFResults + [Default(TActionResult)];
+            aFResults[High(aFResults)].iId := aFRequests[0].iId;
+            aFResults[High(aFResults)].eStatus := asNoResponse;
+            Delete(aFRequests, 0, 1);
+        end;
+        aFRequests := aFRequests + [rRequest];
+        Result := rRequest.iId;
+    finally
+        oFLock.Leave;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TTelemetryStore.bTakeActionRequest
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: rARequest: TActionRequest; Result: Boolean
+//** Scopo: Prelevare il comando successivo da inviare al gioco (chiamata dal thread di rete).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: scorre la coda dal piu' vecchio; le richieste scadute
+//** (piu' di ACTION_MAX_AGE_MS) ricevono l'esito asNoResponse e vengono
+//** scartate, la prima ancora valida viene tolta dalla coda e restituita.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TTelemetryStore.bTakeActionRequest(out rARequest: TActionRequest): Boolean;
+var
+    iNow: UInt64;
+begin
+    Result := False;
+    rARequest := Default(TActionRequest);
+    oFLock.Enter;
+    try
+        iNow := TThread.GetTickCount64;
+        while Length(aFRequests) > 0 do
+        begin
+            rARequest := aFRequests[0];
+            Delete(aFRequests, 0, 1);
+            if iNow - rARequest.iTick <= ACTION_MAX_AGE_MS then
+                Exit(True);
+            aFResults := aFResults + [Default(TActionResult)];
+            aFResults[High(aFResults)].iId := rARequest.iId;
+            aFResults[High(aFResults)].eStatus := asNoResponse;
+        end;
+        rARequest := Default(TActionRequest);
+    finally
+        if Length(aFResults) > MAX_PENDING_ACTIONS then
+            Delete(aFResults, 0, Length(aFResults) - MAX_PENDING_ACTIONS);
+        oFLock.Leave;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TTelemetryStore.PublishActionResult
+//** Parametri di ingresso: iAId: Integer; eAStatus: TActionStatus; sAMessage: string
+//** Parametri di uscita: nessuno
+//** Scopo: Memorizzare l'esito di un comando (chiamata dal thread di rete).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TTelemetryStore.PublishActionResult(iAId: Integer; eAStatus: TActionStatus; const sAMessage: string);
+var
+    rResult: TActionResult;
+begin
+    rResult.iId := iAId;
+    rResult.eStatus := eAStatus;
+    rResult.sMessage := sAMessage;
+    oFLock.Enter;
+    try
+        aFResults := aFResults + [rResult];
+        if Length(aFResults) > MAX_PENDING_ACTIONS then
+            Delete(aFResults, 0, Length(aFResults) - MAX_PENDING_ACTIONS);
+    finally
+        oFLock.Leave;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TTelemetryStore.bTakeActionResult
+//** Parametri di ingresso: iAId: Integer
+//** Parametri di uscita: eAStatus: TActionStatus; sAMessage: string; Result: Boolean
+//** Scopo: Leggere l'esito del comando iAId se e' arrivato (chiamata dall'interfaccia).
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TTelemetryStore.bTakeActionResult(iAId: Integer; out eAStatus: TActionStatus;
+    out sAMessage: string): Boolean;
+var
+    iItem: Integer;
+begin
+    Result := False;
+    eAStatus := asNoResponse;
+    sAMessage := '';
+    oFLock.Enter;
+    try
+        for iItem := 0 to High(aFResults) do
+            if aFResults[iItem].iId = iAId then
+            begin
+                eAStatus := aFResults[iItem].eStatus;
+                sAMessage := aFResults[iItem].sMessage;
+                Delete(aFResults, iItem, 1);
+                Exit(True);
+            end;
+    finally
+        oFLock.Leave;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: eActionStatusOf
+//** Parametri di ingresso: iAStatus: Integer
+//** Parametri di uscita: Result: TActionStatus
+//** Scopo: Tradurre lo stato di TriggerGameActionResponse nell'esito del comando.
+//** Data Ultima Modifica: 18/12/2026
+//***********************************************************************************************************
+//** Funzionamento: valori dell'enum TriggerGameActionStatus del gioco
+//** (PTU 5.0.205): 1 OK, 2 UNKNOWN_ACTION, 3 MAP_INACTIVE, 4 RATE_LIMITED,
+//** 5 FAILED, 6 HOLD_NOT_ALLOWED, 7 FILTERED; 0 (non specificato) e valori
+//** sconosciuti valgono come comando fallito.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function eActionStatusOf(iAStatus: Integer): TActionStatus;
+begin
+    case iAStatus of
+        1:
+            Result := asOk;
+        2:
+            Result := asUnknownAction;
+        3:
+            Result := asMapInactive;
+        4:
+            Result := asRateLimited;
+        6:
+            Result := asHoldNotAllowed;
+        7:
+            Result := asFiltered;
+    else
+        Result := asFailed;
     end;
 end;
 

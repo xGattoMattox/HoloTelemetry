@@ -4,7 +4,7 @@
 //** Nome unit: Holo.Main
 //** Scopo: Form principale = overlay trasparente, senza bordi, sempre in primo piano, con gli MFD
 //**        della telemetria.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //** Funzionamento: modalita' (come in HoloInput):
 //**   BLOCCATO  : la finestra copre solo l'area degli MFD ed e'
@@ -16,9 +16,42 @@
 //**               Il pulsante sparisce dalla barra delle applicazioni (e da
 //**               Alt+Tab): resta solo l'icona.
 //**               Restano cliccabili i tasti di cambio pagina degli MFD
-//**               multipli: quando il mouse ci passa sopra la finestra smette
-//**               di essere trasparente ai click (UpdateHotZone), cosi'
-//**               funzionano anche sopra il gioco.
+//**               multipli e, con l'opzione "Comandi dagli MFD", gli
+//**               elementi comandabili delle pagine (es. gli interruttori
+//**               delle assistenze di volo): quando il mouse ci passa sopra
+//**               la finestra smette di essere trasparente ai click
+//**               (UpdateHotZone). Sopra il gioco questo non basta: Star
+//**               Citizen in primo piano si tiene i clic del mouse, che
+//**               quindi non arriverebbero mai alla finestra. Per questo,
+//**               con il layout bloccato, un hook del mouse di basso
+//**               livello in un thread suo (TClickHookThread /
+//**               ClickHookProc) prende il clic sinistro quando il cursore
+//**               di Windows e' visibile ed e' sopra un tasto di pagina o un
+//**               comando (lo dice UpdateHotZone a ogni tick): il clic non
+//**               arriva al gioco e viene usato come un tocco sull'MFD
+//**               (HandleHookClick). Ogni altro evento del mouse prosegue
+//**               subito, senza attese: il thread dell'hook non fa altro, e
+//**               il gioco non ha ritardi sul mouse. Con il cursore nascosto
+//**               (volo, mira) i clic vanno sempre al gioco.
+//**               Schermo touch (riconosciuto da solo, UpdateTouchScreen):
+//**               se gli MFD sono su uno schermo touch (es. Corsair Xeneon
+//**               Edge) la finestra riceve sempre i tocchi e li gestisce
+//**               lei (messaggi WM_POINTER, TouchWndProc / bHandleTouch):
+//**               Windows allora non li trasforma in movimenti del mouse,
+//**               che il gioco leggerebbe come una sterzata (il cursore
+//**               "salterebbe" sullo schermo touch). I tocchi vanno agli MFD
+//**               (comandi e tasti di pagina, TMfdFrame.bTouchDown).
+//**               Windows non sempre consegna il tocco alla finestra degli
+//**               MFD: per questo, con lo schermo touch, un hook del mouse
+//**               di basso livello (MouseHookProc / bHandlePromotedTouch)
+//**               blocca anche i movimenti e i clic del mouse che Windows
+//**               ricava dai tocchi (riconoscibili dalla firma
+//**               MI_WP_SIGNATURE) quando cadono sopra un MFD, prima che
+//**               spostino il cursore o arrivino al gioco, e li usa come
+//**               tocchi. Windows deve associare il pannello touch allo
+//**               schermo giusto (Impostazioni Tablet PC, Configura): se lo
+//**               associa a un altro monitor, i tocchi arrivano "stirati"
+//**               su quel monitor e non sugli MFD.
 //**   SBLOCCATO : la finestra copre l'intero desktop (le zone vuote restano
 //**               trasparenti ai click); gli MFD si spostano e si
 //**               ridimensionano con il mouse, con le linee guida verdi e
@@ -39,8 +72,7 @@
 //** Dati: all'avvio parte il thread della telemetria (Holo.Grpc), che scrive
 //** in un TTelemetryStore; il timer (~60 fps) preleva l'ultimo pacchetto
 //** (PollTelemetry), lo passa agli MFD e fa avanzare le loro animazioni.
-//** Con "skin automatica" gli MFD prendono i colori del costruttore della
-//** nave su cui si e' seduti (es. Drake), altrimenti quelli della skin scelta.
+//** Gli MFD usano sempre i colori della skin scelta.
 //**
 //** MFD: sono creati a runtime da TMfdHost secondo l'elenco della
 //** configurazione (ApplyConfig -> Rebuild). La disposizione
@@ -66,7 +98,16 @@
 //** dati simulati nello stesso deposito: gli MFD vengono creati e si
 //** animano anche senza il gioco o il server della telemetria. In questa
 //** modalita' la configurazione del gioco non viene proposta all'avvio e lo
-//** stato nella barra comandi inizia con "TEST".
+//** stato nella barra comandi inizia con "TEST"; a ogni cambio di nave della
+//** simulazione cambia anche la skin, alternando colori opposti (blu, poi
+//** rosso, poi di nuovo blu...: UpdateTestSkin), senza salvarla.
+//** Opzione TouchLog (es. "HoloTelemetry.exe -o TouchLog"): scrive accanto
+//** all'exe il registro di diagnostica del tocco (TOUCH_LOG_FILE): procedura
+//** della finestra installata, registrazione al tocco di Windows 7, schermi
+//** touch trovati, stili della finestra e messaggi di tocco e del mouse che
+//** arrivano alla finestra, piu' i comandi dagli MFD: dove cade il dito,
+//** azione inviata, esito del gioco e se i dati sono cambiati (al massimo
+//** TOUCH_LOG_MAX righe).
 //***********************************************************************************************************
 //***********************************************************************************************************
 unit Holo.Main;
@@ -79,14 +120,38 @@ uses
     System.Diagnostics,
     FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.Layouts, FMX.Dialogs,
     FMX.Platform.Win,
-    Holo.Config, Holo.Skins, Holo.Telemetry, Holo.Grpc, Holo.Widget, Holo.UI, Holo.Updater;
+    Holo.Config, Holo.Skins, Holo.Telemetry, Holo.Grpc, Holo.Widget, Holo.UI, Holo.Updater, Holo.GameSetup;
 
 type
+    /// Finestra a tutto schermo di un gruppo di MFD su un monitor diverso dal principale (tasto "tutto
+    /// schermo"): una finestra per monitor, con la scala (DPI) di quel monitor. Gli MFD del gruppo vengono
+    /// spostati qui dentro (Parent) e scalati insieme; alla chiusura tornano nel contenitore principale.
+    TMaxView = class(TForm)
+    private
+        bFPlacing: Boolean;                 // SetWindowPos in corso (PlaceOnMonitor)
+        procedure ViewResize(oSender: TObject);
+    public
+        hScreen: HMONITOR;                  // monitor della finestra
+        rScreen: TRect;                     // suo rettangolo in pixel dello schermo
+        aFrames: TArray<TMfdFrame>;         // MFD del gruppo
+        aRects: TArray<TRectF>;             // loro rettangoli nel gruppo (unita' del contenitore principale)
+        aRestore: TArray<TRectF>;           // loro posti nel contenitore principale (da rimettere)
+        rBox: TRectF;                       // rettangolo che contiene tutto il gruppo (stesse unita')
+        bSwapped: Boolean;                  // MFD doppio mostrato con l'orientamento opposto
+        /// Porta la finestra sul suo monitor (pixel fisici), sempre in primo piano, senza fuoco.
+        procedure PlaceOnMonitor;
+        /// Dispone gli MFD: il gruppo scalato in modo uniforme per stare nella finestra, al centro.
+        procedure Arrange;
+        function hWindow: HWND;
+    end;
+
     TfrmMain = class(TForm)
     private
         oFConfig: TAppConfig;
         rFColors: TSkinColors;
-        sFAppliedSkinId: string;    // skin applicata in questo momento (scelta o del costruttore)
+        sFAppliedSkinId: string;    // skin applicata in questo momento
+        sFTestVehicle: string;      // TestApp: classe dell'ultima nave simulata (per cambiare skin)
+        aFTestSkins: TArray<string>;    // TestApp: skin gia' usate nel giro (sContrastSkinId)
         oFContainer: TLayout;
         oFHost: TMfdHost;
         oFToolbar: TLayout;
@@ -108,6 +173,8 @@ type
         iFRateValue: Integer;       // pacchetti al secondo (ultima misura)
         bFToolbarHot: Boolean;      // mouse sulla barra comandi
         bFPageButtonHot: Boolean;   // mouse su un tasto di cambio pagina di un MFD
+        oFClickHook: TThread;       // thread dell'hook dei clic sopra gli MFD (TClickHookThread)
+        iFClickFrame: Integer;      // MFD su cui e' stato premuto il clic preso dall'hook (-1 = nessuno)
         bFDialogOpen: Boolean;      // finestra della configurazione del gioco o Setup aperti
         bFLocked: Boolean;          // layout bloccato (overlay trasparente ai click)
         bFDirty: Boolean;           // posizioni, dimensioni o pagine da salvare nel .ini
@@ -116,18 +183,39 @@ type
         bFTrayShown: Boolean;       // icona della tray presente
         bFFormAppWnd: Boolean;      // il form aveva WS_EX_APPWINDOW prima del blocco
         bFAppAppWnd: Boolean;       // la finestra dell'applicazione FMX aveva WS_EX_APPWINDOW
+        bFTouchScreen: Boolean;     // gli MFD sono su uno schermo touch (tocchi gestiti dalla finestra)
+        bFHookTouch: Boolean;       // tocco seguito dall'hook del mouse (iniziato sopra un MFD)
+        hFTouchMonitor: HMONITOR;   // schermo touch degli MFD (0 = nessuno)
+        aFTouchMonitors: TArray<HMONITOR>;  // tutti gli schermi a cui Windows associa un pannello touch
+        dFTouchCheckT: Double;      // ultimo controllo dello schermo touch (secondi del timer)
+        iFTouchPointer: Integer;    // dito che sta toccando un MFD (-1 = nessuno)
+        iFTouchFrame: Integer;      // MFD toccato (-1 = nessuno)
         iFTaskbarCreatedMsg: UINT;  // messaggio "TaskbarCreated" (Esplora risorse riavviato: rimettere l'icona)
         bFHotkeyOk: Boolean;        // tasto rapido Ctrl+Alt+F8 registrato
         rFFormOrigin: TPointF;
         bFShownOnce: Boolean;
+        aFMaxViews: TArray<TMaxView>;   // finestre a tutto schermo aperte (una per monitor)
+        aFSpareViews: TArray<TMaxView>; // finestre svuotate durante il layout, da riusare (LayoutWidgets)
+        bFMaxBusy: Boolean;         // apertura o chiusura delle finestre a tutto schermo in corso
         procedure BuildUI;
         procedure ApplyConfig;
         procedure ApplySkin(const sASkinId: string);
-        procedure UpdateAutoSkin;
+        procedure UpdateTestSkin;
         function rMfdBaseSize(iAEntry: Integer): TSizeF;
         procedure LayoutWidgets;
         procedure ApplyWindowStyles;
         procedure UpdateHotZone;
+        procedure InstallTouchHook(hAWindow: HWND);
+        procedure DisableLegacyTouch(hAWindow: HWND);
+        procedure RemoveTouchHook;
+        procedure UpdateTouchScreen;
+        procedure SetMouseHook(bAActive: Boolean);
+        procedure UpdateClickHook;
+        procedure StopClickHook;
+        procedure HandleHookClick(bADown: Boolean; const rAScreenPoint: TPoint);
+        function bHandlePromotedTouch(iAMsg: WPARAM; const rAScreenPoint: TPoint): Boolean;
+        function bHandleTouch(iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM; hAWnd: HWND;
+            out iAResult: LRESULT): Boolean;
         procedure UpdateToolbar;
         function sStatusText: string;
         procedure SaveConfig;
@@ -135,6 +223,9 @@ type
         procedure StopTelemetry;
         procedure PollTelemetry;
         procedure RunGameSetup;
+        procedure CheckXeneonPresets;
+        procedure CheckUserCfg;
+        procedure OfferChannelPatches(const aAChannels: TArray<TGameChannel>; bAQuiet: Boolean);
         procedure RunFirstBoot;
         function bShowDisclaimer: Boolean;
         procedure RunStartup;
@@ -150,6 +241,18 @@ type
         procedure MfdMoved(oSender: TObject);
         procedure MfdResized(oSender: TObject);
         procedure MfdPageChanged(oSender: TObject);
+        procedure MfdMaximize(oSender: TObject);
+        procedure CloseMaxViews(bAKeepWindows: Boolean = False);
+        procedure FreeSpareViews;
+        procedure ApplySavedMax;
+        procedure UpdateMaxButtons;
+        procedure OpenMaxView(hAMonitor: HMONITOR; const aAFrames: TArray<TMfdFrame>);
+        procedure ToggleMaximize(iAEntry: Integer);
+        function oMaxViewOf(oAFrame: TMfdFrame): TMaxView;
+        function rFrameScreenCenter(oAFrame: TMfdFrame): TPoint;
+        function hFrameMonitor(oAFrame: TMfdFrame; out bAPrimary: Boolean): HMONITOR;
+        function rFormPoint(oAForm: TCommonCustomForm; const rAScreen: TPoint): TPointF;
+        function rFramePoint(oAFrame: TMfdFrame; const rAScreen: TPoint): TPointF;
         procedure HotkeyWndProc(var rAMsg: TMessage);
         procedure UpdateTrayIcon;
         procedure RemoveTrayIcon;
@@ -176,8 +279,8 @@ implementation
 {$R *.fmx}
 
 uses
-    Winapi.ActiveX, Winapi.ShlObj,
-    Holo.Lang, Holo.Dialog, Holo.GameSetup, Holo.TestData, Holo.Setup, Holo.Disclaimer, Holo.About;
+    Winapi.ActiveX, Winapi.ShlObj, Winapi.MultiMon,
+    Holo.Lang, Holo.Dialog, Holo.TestData, Holo.Setup, Holo.Disclaimer, Holo.About, Holo.Presets;
 
 var
     /// True dalla distruzione della finestra principale: le azioni accodate vengono ignorate.
@@ -207,6 +310,505 @@ const
     /// icona nella barra delle notifiche: messaggio con cui Windows avvisa dei click, Id dell'icona
     WM_HOLO_TRAY = WM_USER + 101;
     TRAY_ICON_ID = 1;
+    /// clic del mouse sopra un MFD preso dall'hook (ClickHookProc): messaggio alla finestra di servizio
+    /// (WParam 1 = pressione, 0 = rilascio; LParam = punto dello schermo) e distanza massima in pixel fra il
+    /// punto del clic e quello in cui UpdateHotZone ha visto il mouse sopra un elemento cliccabile
+    WM_HOLO_CLICK = WM_USER + 102;
+    CLICK_HOT_SLOP = 24;
+    /// identificativo della sottoclasse delle finestre a tutto schermo (MaxViewSubclassProc)
+    MAX_SUBCLASS_ID = 1;
+    /// tocco (Windows 8 e successivi): messaggi WM_POINTER, tipi di puntatore (PT_TOUCH, PT_PEN), risposta
+    /// a WM_POINTERACTIVATE che non attiva la finestra (PA_NOACTIVATE), tipo di dispositivo touch
+    /// (POINTER_DEVICE_TYPE_TOUCH) e ogni quanti secondi ricontrollare lo schermo touch
+    WM_HOLO_POINTERUPDATE = $0245;
+    WM_HOLO_POINTERDOWN = $0246;
+    WM_HOLO_POINTERUP = $0247;
+    WM_HOLO_POINTERACTIVATE = $024B;
+    WM_HOLO_POINTERCAPTURECHANGED = $024C;
+    WM_HOLO_TOUCH = $0240;
+    POINTER_KIND_TOUCH = 2;
+    POINTER_KIND_PEN = 3;
+    POINTER_NO_ACTIVATE = 3;
+    POINTER_DEVICE_TOUCH = 3;
+    TOUCH_CHECK_SECONDS = 5;
+    /// registro di diagnostica del tocco (opzione TouchLog): file accanto all'exe e righe al massimo
+    TOUCH_LOG_FILE = 'HoloTelemetry.touch.log';
+    TOUCH_LOG_MAX = 3000;
+    /// hook del mouse di basso livello (WH_MOUSE_LL) e firma che Windows mette nei messaggi del mouse
+    /// ricavati da un tocco o da una penna (MI_WP_SIGNATURE, nei 24 bit alti di dwExtraInfo)
+    HOOK_MOUSE_LL = 14;
+    MOUSE_FROM_POINTER_MASK = $FFFFFF00;
+    MOUSE_FROM_POINTER_SIGNATURE = $FF515700;
+
+type
+    /// MSLLHOOKSTRUCT di Windows (hook del mouse di basso livello).
+    THoloMouseHookData = record
+        rPoint: TPoint;                 // punto sullo schermo (pixel fisici)
+        iMouseData: DWORD;
+        iFlags: DWORD;
+        iTime: DWORD;
+        iExtraInfo: ULONG_PTR;          // MI_WP_SIGNATURE se il messaggio viene da un tocco
+    end;
+    PHoloMouseHookData = ^THoloMouseHookData;
+
+    /// Thread dell'hook del mouse per i clic sopra gli MFD (ClickHookProc): installa l'hook e fa girare il
+    /// ciclo dei messaggi che Windows usa per chiamarlo; si ferma con WM_QUIT (StopClickHook).
+    TClickHookThread = class(TThread)
+    protected
+        procedure Execute; override;
+    end;
+
+    /// POINTER_DEVICE_INFO di Windows (GetPointerDevices).
+    TPointerDeviceInfo = record
+        iDisplayOrientation: DWORD;
+        hDevice: THandle;
+        iDeviceType: Integer;           // POINTER_DEVICE_TYPE
+        hScreen: HMONITOR;              // schermo del dispositivo
+        iStartingCursorId: Cardinal;
+        iMaxContacts: Word;
+        aProduct: array[0..519] of WideChar;
+    end;
+
+/// Funzioni di user32 per il tocco (caricate al primo uso: esistono da Windows 8).
+function HoloGetPointerType(iAPointerId: UINT32; out iAType: DWORD): BOOL; stdcall;
+    external user32 name 'GetPointerType' delayed;
+function HoloGetPointerDevices(var iACount: UINT32; pADevices: Pointer): BOOL; stdcall;
+    external user32 name 'GetPointerDevices' delayed;
+/// Tocco "vecchio" (Windows 7, WM_TOUCH): FMX vi registra le sue finestre; va tolto (vedi DisableLegacyTouch).
+function HoloIsTouchWindow(hAWnd: HWND; pAFlags: Pointer): BOOL; stdcall;
+    external user32 name 'IsTouchWindow' delayed;
+function HoloUnregisterTouchWindow(hAWnd: HWND): BOOL; stdcall;
+    external user32 name 'UnregisterTouchWindow' delayed;
+/// Sottoclassi delle finestre (comctl32): procedura davanti a quella di FMX nelle finestre a tutto schermo.
+function HoloSetWindowSubclass(hAWnd: HWND; pASubclass: Pointer; iAId: UINT_PTR; iARef: DWORD_PTR): BOOL;
+    stdcall; external 'comctl32.dll' name 'SetWindowSubclass' delayed;
+function HoloRemoveWindowSubclass(hAWnd: HWND; pASubclass: Pointer; iAId: UINT_PTR): BOOL; stdcall;
+    external 'comctl32.dll' name 'RemoveWindowSubclass' delayed;
+function HoloDefSubclassProc(hAWnd: HWND; iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM): LRESULT; stdcall;
+    external 'comctl32.dll' name 'DefSubclassProc' delayed;
+
+var
+    /// finestra principale che riceve i tocchi, procedura originale della sua finestra Win32 e handle della
+    /// finestra sottoclassata (InstallTouchHook)
+    oGTouchForm: TfrmMain = nil;
+    iGFormWndProc: LONG_PTR = 0;
+    hGTouchWnd: HWND = 0;
+    /// registro di diagnostica del tocco: attivo (opzione TouchLog) e righe gia' scritte
+    bGTouchLog: Boolean = False;
+    iGTouchLogLines: Integer = 0;
+    bGTouchDevicesLogged: Boolean = False;  // elenco dei dispositivi di puntamento gia' annotato
+    /// hook del mouse di basso livello (0 = non installato)
+    hGMouseHook: HHOOK = 0;
+    /// hook dei clic sopra gli MFD (TClickHookThread): handle dell'hook, finestra a cui mandare i clic,
+    /// mouse sopra un elemento cliccabile con il cursore visibile e punto dello schermo in cui lo era
+    /// (scritti da UpdateHotZone), clic sinistro preso dall'hook e non ancora rilasciato
+    hGClickHook: HHOOK = 0;
+    hGClickWnd: HWND = 0;
+    bGClickHot: Boolean = False;
+    rGClickHotPoint: TPoint;
+    bGClickDown: Boolean = False;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TouchLog
+//** Parametri di ingresso: sAText: string
+//** Parametri di uscita: nessuno
+//** Scopo: Aggiungere una riga al registro di diagnostica del tocco (solo con l'opzione TouchLog).
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: riga con l'ora (millisecondi) in fondo a TOUCH_LOG_FILE,
+//** accanto all'exe; dopo TOUCH_LOG_MAX righe smette di scrivere. Un errore
+//** di scrittura spegne il registro senza messaggi.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TouchLog(const sAText: string);
+var
+    oFile: TextFile;
+    sName: string;
+begin
+    if not bGTouchLog or (iGTouchLogLines >= TOUCH_LOG_MAX) then
+        Exit;
+    sName := ExtractFilePath(ParamStr(0)) + TOUCH_LOG_FILE;
+    try
+        AssignFile(oFile, sName);
+        if FileExists(sName) and (iGTouchLogLines > 0) then
+            Append(oFile)
+        else
+            Rewrite(oFile);
+        try
+            Inc(iGTouchLogLines);
+            Writeln(oFile, FormatDateTime('hh:nn:ss.zzz', Now) + '  ' + sAText);
+            if iGTouchLogLines = TOUCH_LOG_MAX then
+                Writeln(oFile, '... registro pieno');
+        finally
+            CloseFile(oFile);
+        end;
+    except
+        bGTouchLog := False;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TouchLogMessage
+//** Parametri di ingresso: iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM
+//** Parametri di uscita: nessuno
+//** Scopo: Annotare nel registro del tocco i messaggi di tocco, puntatore, gesti e clic del mouse.
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: WM_GESTURE / WM_GESTURENOTIFY ($0119 / $011A), WM_TOUCH e
+//** WM_POINTER* ($0240 - $024F, tranne WM_POINTERUPDATE che sarebbe troppo
+//** frequente) e i clic del mouse ($0201 - $0205). Per i clic aggiunge
+//** GetMessageExtraInfo: con la firma $FF5157xx il clic viene da un tocco
+//** che Windows ha trasformato in mouse.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TouchLogMessage(iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM);
+begin
+    if not bGTouchLog then
+        Exit;
+    if (iAMsg = $0119) or (iAMsg = $011A) or ((iAMsg >= $0240) and (iAMsg <= $024F) and (iAMsg <> $0245)) then
+        TouchLog(Format('msg $%.4x wParam $%x lParam $%x', [iAMsg, iAWParam, iALParam]))
+    else if (iAMsg >= $0201) and (iAMsg <= $0205) then
+        TouchLog(Format('mouse $%.4x lParam $%x extra $%x', [iAMsg, iALParam,
+            NativeUInt(GetMessageExtraInfo)]));
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TouchWndProc
+//** Parametri di ingresso: hAWnd: HWND; iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM
+//** Parametri di uscita: Result: LRESULT
+//** Scopo: Procedura della finestra principale davanti a quella di FMX: intercetta i tocchi.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: i messaggi WM_POINTER dei tocchi che la finestra gestisce
+//** (bHandleTouch) non arrivano a FMX ne' a DefWindowProc, cosi' Windows non
+//** li trasforma in messaggi del mouse; tutto il resto va alla procedura
+//** originale. Con l'opzione TouchLog annota i messaggi (TouchLogMessage).
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TouchWndProc(hAWnd: HWND; iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM): LRESULT; stdcall;
+begin
+    TouchLogMessage(iAMsg, iAWParam, iALParam);
+    if (oGTouchForm <> nil) and oGTouchForm.bHandleTouch(iAMsg, iAWParam, iALParam, hAWnd, Result) then
+        Exit;
+    if iGFormWndProc = 0 then
+        Result := DefWindowProc(hAWnd, iAMsg, iAWParam, iALParam)
+    else
+        Result := CallWindowProc(Pointer(iGFormWndProc), hAWnd, iAMsg, iAWParam, iALParam);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: MaxViewSubclassProc
+//** Parametri di ingresso: hAWnd: HWND; iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM; iAId: UINT_PTR;
+//**                        iARef: DWORD_PTR
+//** Parametri di uscita: Result: LRESULT
+//** Scopo: Procedura (sottoclasse) di una finestra a tutto schermo: intercetta i tocchi come TouchWndProc.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: installata con SetWindowSubclass (TfrmMain.OpenMaxView):
+//** i messaggi WM_POINTER dei tocchi che la finestra principale gestisce
+//** (bHandleTouch, con la finestra che li ha ricevuti) non arrivano a FMX,
+//** cosi' Windows non li trasforma in mouse e il gioco non vede muoversi il
+//** cursore; tutto il resto va alla procedura successiva (DefSubclassProc).
+//***********************************************************************************************************
+//***********************************************************************************************************
+function MaxViewSubclassProc(hAWnd: HWND; iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM; iAId: UINT_PTR;
+    iARef: DWORD_PTR): LRESULT; stdcall;
+begin
+    TouchLogMessage(iAMsg, iAWParam, iALParam);
+    if (oGTouchForm <> nil) and oGTouchForm.bHandleTouch(iAMsg, iAWParam, iALParam, hAWnd, Result) then
+        Exit;
+    Result := HoloDefSubclassProc(hAWnd, iAMsg, iAWParam, iALParam);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: sWindowInfo
+//** Parametri di ingresso: rAPoint: TPoint
+//** Parametri di uscita: Result: string
+//** Scopo: Descrizione della finestra nel punto rAPoint dello schermo, per il registro del tocco.
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function sWindowInfo(const rAPoint: TPoint): string;
+var
+    hWindow, hRoot: HWND;
+    aClass: array[0..255] of Char;
+    iProcess: DWORD;
+begin
+    hWindow := WindowFromPoint(rAPoint);
+    hRoot := GetAncestor(hWindow, GA_ROOT);
+    aClass[0] := #0;
+    GetClassName(hRoot, aClass, Length(aClass));
+    iProcess := 0;
+    GetWindowThreadProcessId(hRoot, iProcess);
+    Result := Format('finestra $%x (radice $%x, classe "%s", processo %d)', [hWindow, hRoot, string(aClass),
+        iProcess]);
+    if hRoot = hGTouchWnd then
+        Result := Result + ' = HoloTelemetry';
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: MouseHookProc
+//** Parametri di ingresso: iACode: Integer; iAWParam: WPARAM; iALParam: LPARAM
+//** Parametri di uscita: Result: LRESULT
+//** Scopo: Hook del mouse di basso livello: blocca i messaggi del mouse ricavati dai tocchi sugli MFD.
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: considera solo i messaggi con la firma MI_WP_SIGNATURE
+//** (mouse "finto" ricavato da un tocco o da una penna): se la finestra
+//** principale li vuole (bHandlePromotedTouch) restituisce 1, cosi' Windows
+//** non sposta il cursore e il messaggio non arriva a nessun programma,
+//** gioco compreso. Tutto il resto prosegue (CallNextHookEx). Con l'opzione
+//** TouchLog annota pressioni e rilasci con la finestra sotto il dito.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function MouseHookProc(iACode: Integer; iAWParam: WPARAM; iALParam: LPARAM): LRESULT; stdcall;
+var
+    pData: PHoloMouseHookData;
+begin
+    if (iACode = HC_ACTION) and (oGTouchForm <> nil) then
+    begin
+        pData := PHoloMouseHookData(iALParam);
+        if (pData.iExtraInfo and MOUSE_FROM_POINTER_MASK) = MOUSE_FROM_POINTER_SIGNATURE then
+        begin
+            if bGTouchLog and ((iAWParam = WM_LBUTTONDOWN) or (iAWParam = WM_LBUTTONUP)) then
+                TouchLog(Format('hook: mouse da tocco $%.4x in %d, %d sopra %s', [iAWParam, pData.rPoint.X,
+                    pData.rPoint.Y, sWindowInfo(pData.rPoint)]));
+            if oGTouchForm.bHandlePromotedTouch(iAWParam, pData.rPoint) then
+                Exit(1);
+        end;
+    end;
+    Result := CallNextHookEx(hGMouseHook, iACode, iAWParam, iALParam);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: iPackScreenPoint
+//** Parametri di ingresso: rAPoint: TPoint
+//** Parametri di uscita: Result: LPARAM
+//** Scopo: Mettere un punto dello schermo in un LPARAM (X nei 16 bit bassi, Y in quelli alti, con segno).
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function iPackScreenPoint(const rAPoint: TPoint): LPARAM;
+begin
+    Result := LPARAM((Cardinal(Word(SmallInt(rAPoint.Y))) shl 16) or Cardinal(Word(SmallInt(rAPoint.X))));
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: ClickHookProc
+//** Parametri di ingresso: iACode: Integer; iAWParam: WPARAM; iALParam: LPARAM
+//** Parametri di uscita: Result: LRESULT
+//** Scopo: Hook del mouse di basso livello per i clic sopra gli MFD con il layout bloccato.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//** Funzionamento: gira nel thread TClickHookThread e guarda solo pressione
+//** e rilascio del tasto sinistro del mouse vero (quelli ricavati da un
+//** tocco li gestisce MouseHookProc); tutto il resto, movimenti compresi,
+//** prosegue subito. Una pressione viene presa (restituisce 1: non arriva
+//** al gioco ne' ad altri programmi) solo se UpdateHotZone ha visto il
+//** cursore visibile sopra un tasto di pagina o un comando (bGClickHot) e il
+//** clic e' entro CLICK_HOT_SLOP pixel da quel punto; il clic va alla
+//** finestra di servizio (WM_HOLO_CLICK) e anche il rilascio che segue
+//** viene preso e mandato. Le variabili condivise sono valori semplici
+//** scritti dal thread principale: al peggio un clic vale per il tick
+//** prima.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function ClickHookProc(iACode: Integer; iAWParam: WPARAM; iALParam: LPARAM): LRESULT; stdcall;
+var
+    pData: PHoloMouseHookData;
+begin
+    if (iACode = HC_ACTION) and ((iAWParam = WM_LBUTTONDOWN) or (iAWParam = WM_LBUTTONUP)) and
+        (hGClickWnd <> 0) then
+    begin
+        pData := PHoloMouseHookData(iALParam);
+        if (pData.iExtraInfo and MOUSE_FROM_POINTER_MASK) <> MOUSE_FROM_POINTER_SIGNATURE then
+        begin
+            if iAWParam = WM_LBUTTONDOWN then
+            begin
+                if bGClickHot and (Abs(pData.rPoint.X - rGClickHotPoint.X) <= CLICK_HOT_SLOP) and
+                    (Abs(pData.rPoint.Y - rGClickHotPoint.Y) <= CLICK_HOT_SLOP) then
+                begin
+                    bGClickDown := True;
+                    PostMessage(hGClickWnd, WM_HOLO_CLICK, 1, iPackScreenPoint(pData.rPoint));
+                    Exit(1);
+                end;
+            end
+            else if bGClickDown then
+            begin
+                bGClickDown := False;
+                PostMessage(hGClickWnd, WM_HOLO_CLICK, 0, iPackScreenPoint(pData.rPoint));
+                Exit(1);
+            end;
+        end;
+    end;
+    Result := CallNextHookEx(hGClickHook, iACode, iAWParam, iALParam);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TClickHookThread.Execute
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Installare l'hook dei clic sopra gli MFD e far girare il ciclo dei messaggi che lo serve.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//** Funzionamento: Windows chiama un hook di basso livello nel thread che
+//** l'ha installato, attraverso il suo ciclo dei messaggi: in un thread a
+//** parte la risposta e' immediata anche quando il thread principale e'
+//** occupato a disegnare. PeekMessage crea subito la coda dei messaggi, cosi'
+//** WM_QUIT di StopClickHook arriva anche se il thread e' appena partito.
+//** All'uscita l'hook viene tolto.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TClickHookThread.Execute;
+var
+    rMsg: TMsg;
+begin
+    PeekMessage(rMsg, 0, WM_USER, WM_USER, PM_NOREMOVE);
+    hGClickHook := SetWindowsHookEx(HOOK_MOUSE_LL, @ClickHookProc, HInstance, 0);
+    TouchLog(Format('hook dei clic installato: %s', [BoolToStr(hGClickHook <> 0, True)]));
+    try
+        while not Terminated and (Integer(GetMessage(rMsg, 0, 0, 0)) > 0) do
+            DispatchMessage(rMsg);
+    finally
+        if hGClickHook <> 0 then
+            UnhookWindowsHookEx(hGClickHook);
+        hGClickHook := 0;
+        bGClickDown := False;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TMaxView.hWindow
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: Result: HWND
+//** Scopo: Finestra Win32 della finestra a tutto schermo (0 se non ancora creata).
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TMaxView.hWindow: HWND;
+begin
+    Result := 0;
+    if Handle <> nil then
+        Result := FmxHandleToHWND(Handle);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TMaxView.PlaceOnMonitor
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Portare la finestra a coprire tutto il suo monitor, sempre in primo piano e senza prendere il fuoco.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: stile esteso WS_EX_TOOLWINDOW (niente pulsante nella
+//** barra delle applicazioni ne' Alt+Tab) e WS_EX_NOACTIVATE (un clic o un
+//** tocco non toglie il fuoco al gioco); poi SetWindowPos in pixel fisici
+//** sul rettangolo del monitor: cosi' la finestra prende la scala (DPI) di
+//** quel monitor (Windows manda WM_DPICHANGED e FMX ricalcola le sue
+//** unita'), qualunque sia quella del monitor principale. Alla fine
+//** dispone gli MFD (Arrange).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TMaxView.PlaceOnMonitor;
+var
+    hView: HWND;
+    iExStyle: NativeInt;
+begin
+    hView := hWindow;
+    if hView = 0 then
+        Exit;
+    iExStyle := GetWindowLongPtr(hView, GWL_EXSTYLE);
+    iExStyle := (iExStyle or WS_EX_TOOLWINDOW or WS_EX_NOACTIVATE) and not NativeInt(WS_EX_APPWINDOW);
+    SetWindowLongPtr(hView, GWL_EXSTYLE, iExStyle);
+    bFPlacing := True;
+    try
+        SetWindowPos(hView, HWND_TOPMOST, rScreen.Left, rScreen.Top, rScreen.Width, rScreen.Height,
+            SWP_NOACTIVATE or SWP_FRAMECHANGED);
+    finally
+        bFPlacing := False;
+    end;
+    Arrange;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TMaxView.ViewResize
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Ridisporre gli MFD quando cambiano le dimensioni della finestra (o rimetterla sul monitor).
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: se la finestra non copre piu' esattamente il monitor
+//** (per esempio dopo WM_DPICHANGED, che propone un altro rettangolo) la
+//** riporta li' (PlaceOnMonitor, che poi dispone gli MFD), altrimenti
+//** dispone solo gli MFD. Durante SetWindowPos non fa nulla.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TMaxView.ViewResize(oSender: TObject);
+var
+    rWindow: TRect;
+begin
+    if bFPlacing then
+        Exit;
+    if (hWindow <> 0) and GetWindowRect(hWindow, rWindow) and (rWindow <> rScreen) then
+        PlaceOnMonitor
+    else
+        Arrange;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TMaxView.Arrange
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Disporre gli MFD del gruppo nella finestra: scala uniforme per starci tutti, al centro.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: i rettangoli del gruppo (aRects, nelle unita' del
+//** contenitore principale) mantengono posizioni relative e proporzioni;
+//** la scala e' la piu' grande con cui il rettangolo che li contiene
+//** (rBox) entra nella finestra, e il gruppo viene centrato (sfondo nero
+//** ai lati). Ogni MFD ridisegna il contenuto con la sua scala.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TMaxView.Arrange;
+var
+    dScale, dOffX, dOffY: Single;
+    iFrame: Integer;
+begin
+    if (rBox.Width <= 0) or (rBox.Height <= 0) or (ClientWidth <= 0) or (ClientHeight <= 0) then
+        Exit;
+    dScale := Min(ClientWidth / rBox.Width, ClientHeight / rBox.Height);
+    dOffX := (ClientWidth - rBox.Width * dScale) / 2;
+    dOffY := (ClientHeight - rBox.Height * dScale) / 2;
+    for iFrame := 0 to High(aFrames) do
+        aFrames[iFrame].SetBounds(dOffX + (aRects[iFrame].Left - rBox.Left) * dScale,
+            dOffY + (aRects[iFrame].Top - rBox.Top) * dScale, aRects[iFrame].Width * dScale,
+            aRects[iFrame].Height * dScale);
+end;
 
 //***********************************************************************************************************
 //***********************************************************************************************************
@@ -215,7 +817,7 @@ const
 //** Parametri di ingresso: AOwner: TComponent
 //** Parametri di uscita: nuova istanza della classe
 //** Scopo: Inizializzare l'applicazione.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 20/12/2026
 //***********************************************************************************************************
 //** Funzionamento: legge il .ini (se esiste), carica la lingua e le
 //** eventuali correzioni dei numeri dei campi (HoloTelemetry.campi.ini),
@@ -232,13 +834,19 @@ const
 //** aggiornamenti; al primo avvio, finche' non ha finito, gli MFD non
 //** compaiono (vedi ApplyConfig).
 //** La posizione della finestra e' "Designed", cosi' va esattamente dove la
-//** mette LayoutWidgets.
+//** mette LayoutWidgets. Se l'elenco salvato viene da un preset
+//** dell'Xeneon, posizioni e dimensioni si ricalcolano sullo schermo di
+//** adesso (bRefitPreset).
 //***********************************************************************************************************
 //***********************************************************************************************************
 constructor TfrmMain.Create(AOwner: TComponent);
 begin
     inherited;
     bFTestApp := bCmdLineOption(OPT_TEST_APP);
+    bGTouchLog := bCmdLineOption(OPT_TOUCH_LOG);
+    TouchLog('HoloTelemetry avviato con TouchLog');
+    if bGTouchLog then
+        SetWidgetCommandLog(TouchLog);
     bFFirstBoot := bCmdLineOption(OPT_FIRST_BOOT) or not FileExists(TAppConfig.sDefaultFileName);
     oFConfig := TAppConfig.Create;
     if FileExists(TAppConfig.sDefaultFileName) then
@@ -247,6 +855,8 @@ begin
     except
         oFConfig.SetDefaults;
     end;
+    // preset dell'Xeneon salvato: posizioni e dimensioni ricalcolate sullo schermo di adesso
+    bRefitPreset(oFConfig.sActiveSet, oFConfig.aMfds);
     // bloccato all'avvio se e solo se l'opzione "Avvia bloccato" e' attiva
     bFLocked := oFConfig.bStartLocked;
     LoadLanguage(oFConfig.sLanguage);
@@ -262,6 +872,9 @@ begin
         HK_LOCK_KEY);
     // icona nella tray quando il layout e' bloccato (anche all'avvio con "Avvia bloccato")
     iFTaskbarCreatedMsg := RegisterWindowMessage('TaskbarCreated');
+    iFTouchPointer := -1;
+    iFTouchFrame := -1;
+    iFClickFrame := -1;
     UpdateTrayIcon;
 
     rFClock := TStopwatch.StartNew;
@@ -291,12 +904,13 @@ end;
 //** Parametri di uscita: nessuno
 //** Scopo: Chiudere l'applicazione: salvare le modifiche in sospeso, fermare il thread della
 //**        telemetria e liberare gli MFD.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: se ci sono posizioni, dimensioni o pagine non ancora
 //** salvate (bFDirty) le scrive nel .ini senza messaggi (in chiusura un
-//** errore viene ignorato); toglie l'icona della tray e rilascia il tasto
-//** rapido e la sua finestra. Il
+//** errore viene ignorato); toglie l'icona della tray, gli hook del mouse
+//** (SetMouseHook, StopClickHook) e rimette la procedura originale della finestra
+//** (RemoveTouchHook), rilascia il tasto rapido e la sua finestra. Il
 //** thread va fermato prima di liberare il deposito in cui scrive; il
 //** contenitore degli MFD va liberato prima di inherited, che distrugge i
 //** controlli della finestra a cui gli MFD sono agganciati.
@@ -332,7 +946,11 @@ begin
     except
         // in chiusura un errore di scrittura non si segnala
     end;
+    CloseMaxViews;
     RemoveTrayIcon;
+    SetMouseHook(False);
+    StopClickHook;
+    RemoveTouchHook;
     if hFHotkeyWnd <> 0 then
     begin
         if bFHotkeyOk then
@@ -354,7 +972,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Creare contenitore, gestore degli MFD e barra comandi.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: gli MFD non vengono creati qui ma da ApplyConfig, in base
 //** all'elenco della configurazione; qui si collegano gli eventi di
@@ -397,6 +1015,7 @@ begin
     oFHost.mOnMoved := MfdMoved;
     oFHost.mOnResized := MfdResized;
     oFHost.mOnPageChanged := MfdPageChanged;
+    oFHost.mOnMaximize := MfdMaximize;
 
     oFToolbar := TLayout.Create(Self);
     oFToolbar.Parent := oFContainer;
@@ -431,15 +1050,14 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Applicare la configurazione corrente a tutta l'interfaccia.
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: imposta "sempre in primo piano", applica la skin scelta,
-//** imposta l'opzione del saldo aUEC dei widget (SetWidgetShowBalance),
+//** imposta le opzioni dei widget (saldo aUEC, SetWidgetShowBalance, e
+//** comandi dagli MFD con il deposito in cui accodarli, SetWidgetCommands),
 //** ricrea gli MFD dall'elenco (allocazione dinamica) nella modalita'
 //** attuale (bloccato / sbloccato) passando loro l'ultimo pacchetto, poi
-//** ricalcola la disposizione e gli stili Win32. Con la skin automatica, al
-//** pacchetto successivo UpdateAutoSkin rimette i colori del costruttore
-//** della nave.
+//** ricalcola la disposizione e gli stili Win32.
 //** Durante la procedura del primo avvio (bFFirstBoot) gli MFD non vengono
 //** creati: compaiono solo quando RunFirstBoot ha finito.
 //***********************************************************************************************************
@@ -457,6 +1075,9 @@ begin
     sFAppliedSkinId := '';
     ApplySkin(oFConfig.sSkinId);
     SetWidgetShowBalance(oFConfig.bShowBalance);
+    SetWidgetCommands(oFStore, oFConfig.bMfdCommands);
+    SetWidgetContent3D(oFConfig.bContent3D);
+    CloseMaxViews;
     oFHost.SetEditMode(not bFLocked);
     if bFFirstBoot then
         oFHost.Clear
@@ -504,26 +1125,36 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
-//** Nome procedura: TfrmMain.UpdateAutoSkin
+//** Nome procedura: TfrmMain.UpdateTestSkin
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
-//** Scopo: Con la skin automatica, usare i colori del costruttore della nave su cui si e' seduti.
-//** Data Ultima Modifica: 27/11/2026
+//** Scopo: In modalita' TestApp, cambiare skin a ogni cambio di nave della simulazione.
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
-//** Funzionamento: se il costruttore non e' riconosciuto (o si e' a piedi)
-//** torna alla skin scelta nella configurazione.
+//** Funzionamento: solo con l'opzione TestApp. Quando la classe della nave
+//** simulata cambia (a piedi non succede nulla) passa alla skin piu' lontana
+//** per tonalita' da quella attuale tra quelle non ancora usate nel giro
+//** (sContrastSkinId): blu -> rosso -> blu... La prima nave vista non cambia
+//** la skin. La skin non viene salvata: aprendo e salvando il Setup torna
+//** quella scelta (ApplyConfig), e il giro riparte da li'.
 //***********************************************************************************************************
 //***********************************************************************************************************
-procedure TfrmMain.UpdateAutoSkin;
+procedure TfrmMain.UpdateTestSkin;
 var
-    sSkinId: string;
+    sClass: string;
 begin
-    sSkinId := '';
-    if oFConfig.bAutoSkin and rFFrame.bHasVehicle then
-        sSkinId := sManufacturerSkinId(rFFrame.rVehicle.sManufacturer);
-    if sSkinId = '' then
-        sSkinId := oFConfig.sSkinId;
-    ApplySkin(sSkinId);
+    if not bFTestApp or not rFFrame.bHasVehicle then
+        Exit;
+    sClass := rFFrame.rVehicle.sClassName;
+    if (sClass = '') or SameText(sClass, sFTestVehicle) then
+        Exit;
+    if sFTestVehicle <> '' then
+    begin
+        if Length(aFTestSkins) = 0 then
+            aFTestSkins := [sFAppliedSkinId];
+        ApplySkin(sContrastSkinId(sFAppliedSkinId, aFTestSkins));
+    end;
+    sFTestVehicle := sClass;
 end;
 
 //***********************************************************************************************************
@@ -533,7 +1164,7 @@ end;
 //** Parametri di ingresso: iAEntry: Integer
 //** Parametri di uscita: Result: TSizeF
 //** Scopo: Dimensioni di partenza dell'MFD in posizione iAEntry dell'elenco.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: quelle salvate nella configurazione (Larghezza /
 //** Altezza) o, se sono 0, quelle automatiche delle sue pagine nello stile
@@ -547,7 +1178,7 @@ var
     rNatural: TSizeF;
 begin
     rNatural := TMfdFrame.rNaturalSizeOf(oFConfig.aMfds[iAEntry].aPages, oFConfig.eWidgetStyle,
-        oFConfig.aMfds[iAEntry].bDouble);
+        oFConfig.aMfds[iAEntry].bDouble, oFConfig.aMfds[iAEntry].bVertical);
     Result := rNatural;
     if oFConfig.aMfds[iAEntry].iW > 0 then
         Result.Width := oFConfig.aMfds[iAEntry].iW;
@@ -562,7 +1193,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Calcolare posizione e dimensioni di MFD, barra e finestra.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento (area di lavoro dello schermo scelto per gli MFD, senza la
 //** barra di Windows):
@@ -594,7 +1225,17 @@ end;
 //**  5. stile corazzato: ogni MFD ha la maniglia dal lato del centro dello
 //**     schermo scelto (bGripRight se il suo centro e' nella meta' sinistra).
 //**     Il layout viene ricalcolato anche dopo uno spostamento col mouse,
-//**     quindi la maniglia cambia lato quando l'MFD passa dall'altra parte.
+//**     quindi la maniglia cambia lato quando l'MFD passa dall'altra parte;
+//**  6. passa ai widget i limiti e le aree di lavoro di tutti gli schermi,
+//**     nelle coordinate del contenitore, per l'aggancio magnetico ai bordi
+//**     (SetWidgetScreens);
+//**  7. ricontrolla se gli MFD sono su uno schermo touch (UpdateTouchScreen);
+//**  8. prima di tutto riporta nel contenitore gli MFD delle finestre a
+//**     tutto schermo, lasciando aperte le finestre (CloseMaxViews(True)),
+//**     alla fine li rimette a tutto schermo secondo il segno TuttoSchermo
+//**     (ApplySavedMax, che riusa le finestre dello stesso monitor), libera
+//**     quelle rimaste vuote (FreeSpareViews) e aggiorna i tasti "tutto
+//**     schermo" (UpdateMaxButtons).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.LayoutWidgets;
@@ -602,7 +1243,9 @@ var
     aRects: TArray<TRectF>;
     aAll: TWidgetLine;
     aLines: TArray<TWidgetLine>;
-    rWorkArea, rDesktop, rUnion, rBarRect, rFormRect, rArea: TRectF;
+    rWorkArea, rDesktop, rUnion, rBarRect, rFormRect, rArea, rScreen, rScreenWork: TRectF;
+    aScreens: TArray<TRectF>;
+    iDisplay: Integer;
     dMargin, dGap, dPosX, dPosY, dLineL, dLineT, dLTop, dLLeft, dBlockH, dBarX, dMidX: Single;
     iFrame, iLineIndex, iItem, iEntry: Integer;
     oFrame: TMfdFrame;
@@ -847,6 +1490,9 @@ var
     end;
 
 begin
+    // gli MFD a tutto schermo tornano nel contenitore: il layout li considera tutti al loro posto (le
+    // finestre restano aperte, vuote, e si riusano alla fine)
+    CloseMaxViews(True);
     // area di lavoro dello schermo scelto per gli MFD (il principale se non c'e' piu')
     rWorkArea := rDisplayWorkArea(oFConfig.iDisplay);
     rDesktop := RectF(Screen.DesktopLeft, Screen.DesktopTop, Screen.DesktopLeft + Screen.DesktopWidth,
@@ -1017,6 +1663,25 @@ begin
         oFHost.oFrame(iFrame).bGripRight := aRects[iFrame].CenterPoint.X < dMidX;
     end;
     oFToolbar.Position.Point := PointF(rBarRect.Left - rFFormOrigin.X, rBarRect.Top - rFFormOrigin.Y);
+
+    // bordi degli schermi (e delle aree di lavoro) che attirano gli MFD, nelle coordinate del contenitore
+    aScreens := nil;
+    for iDisplay := 0 to Screen.DisplayCount - 1 do
+    begin
+        rScreen := Screen.Displays[iDisplay].Bounds;
+        rScreenWork := Screen.Displays[iDisplay].WorkArea;
+        rScreen.Offset(-rFFormOrigin.X, -rFFormOrigin.Y);
+        rScreenWork.Offset(-rFFormOrigin.X, -rFFormOrigin.Y);
+        aScreens := aScreens + [rScreen];
+        if rScreenWork <> rScreen then
+            aScreens := aScreens + [rScreenWork];
+    end;
+    SetWidgetScreens(aScreens);
+    UpdateTouchScreen;
+    // gruppi a tutto schermo sugli altri monitor e stato dei tasti "tutto schermo"
+    ApplySavedMax;
+    FreeSpareViews;
+    UpdateMaxButtons;
 end;
 
 //***********************************************************************************************************
@@ -1026,19 +1691,26 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Applicare gli stili Win32 dell'overlay.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //** Funzionamento: in modalita' bloccata aggiunge WS_EX_NOACTIVATE (il gioco
 //** non perde il fuoco) e WS_EX_TRANSPARENT (i click attraversano la
 //** finestra), tranne quando il mouse e' sulla barra comandi o su un tasto di
 //** cambio pagina, o e' aperta una finestra di dialogo: in quei casi la
-//** finestra riceve i click. In modalita' sbloccata li rimuove entrambi (gli
-//** MFD si trascinano). La trasparenza per-pixel e' gestita da FMX
-//** (Transparency = True nel .fmx).
+//** finestra riceve i click. Se gli MFD sono su uno schermo touch
+//** (bFTouchScreen) WS_EX_TRANSPARENT non si mette mai: col dito non c'e' il
+//** passaggio del mouse che renderebbe cliccabile la finestra, e il tocco
+//** deve arrivare agli MFD; la finestra copre solo gli MFD e i pixel
+//** completamente trasparenti lasciano comunque passare. In modalita'
+//** sbloccata li rimuove entrambi (gli MFD si trascinano). La trasparenza
+//** per-pixel e' gestita da FMX (Transparency = True nel .fmx). Prima
+//** installa la procedura che intercetta i tocchi (InstallTouchHook) e toglie
+//** la registrazione al tocco di Windows 7 (DisableLegacyTouch).
 //** Da bloccata toglie l'applicazione dalla barra delle applicazioni e da
 //** Alt+Tab (SetTaskbarHidden) sia per il form sia per la finestra nascosta
 //** dell'applicazione FMX (ApplicationHWND), che e' quella che possiede il
 //** pulsante: resta solo l'icona nella tray. Da sbloccata li rimette.
+//** Alla fine avvia o ferma l'hook dei clic sopra gli MFD (UpdateClickHook).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.ApplyWindowStyles;
@@ -1051,18 +1723,26 @@ begin
     hWindow := FmxHandleToHWND(Handle);
     if hWindow = 0 then
         Exit;
+    InstallTouchHook(hWindow);
+    DisableLegacyTouch(hWindow);
     iExStyle := GetWindowLongPtr(hWindow, GWL_EXSTYLE);
     iNewExStyle := iExStyle and not NativeInt(WS_EX_TRANSPARENT or WS_EX_NOACTIVATE);
     if bFLocked then
     begin
         iNewExStyle := iNewExStyle or WS_EX_NOACTIVATE;
-        if not (bFToolbarHot or bFPageButtonHot or bFDialogOpen) then
+        if not (bFToolbarHot or bFPageButtonHot or bFDialogOpen or bFTouchScreen) then
             iNewExStyle := iNewExStyle or WS_EX_TRANSPARENT;
     end;
     if iNewExStyle <> iExStyle then
+    begin
         SetWindowLongPtr(hWindow, GWL_EXSTYLE, iNewExStyle);
+        TouchLog(Format('stile esteso $%x: trasparente ai click = %s, bloccato = %s, touch = %s',
+            [iNewExStyle, BoolToStr((iNewExStyle and WS_EX_TRANSPARENT) <> 0, True), BoolToStr(bFLocked, True),
+            BoolToStr(bFTouchScreen, True)]));
+    end;
     SetTaskbarHidden(hWindow, bFLocked, bFFormAppWnd);
     SetTaskbarHidden(ApplicationHWND, bFLocked, bFAppAppWnd);
+    UpdateClickHook;
 end;
 
 //***********************************************************************************************************
@@ -1154,38 +1834,596 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.InstallTouchHook
+//** Parametri di ingresso: hAWindow: HWND
+//** Parametri di uscita: nessuno
+//** Scopo: Mettere TouchWndProc davanti alla procedura della finestra Win32 di FMX.
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: una volta per finestra; se FMX ha ricreato la finestra
+//** (handle diverso) la procedura si rimette su quella nuova.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.InstallTouchHook(hAWindow: HWND);
+begin
+    if (hAWindow = 0) or (hAWindow = hGTouchWnd) then
+        Exit;
+    oGTouchForm := Self;
+    iGFormWndProc := SetWindowLongPtr(hAWindow, GWLP_WNDPROC, LONG_PTR(@TouchWndProc));
+    hGTouchWnd := hAWindow;
+    TouchLog(Format('procedura installata: finestra $%x, procedura originale $%x', [hAWindow, iGFormWndProc]));
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.DisableLegacyTouch
+//** Parametri di ingresso: hAWindow: HWND
+//** Parametri di uscita: nessuno
+//** Scopo: Togliere alla finestra la registrazione al tocco di Windows 7 (WM_TOUCH).
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: FMX registra le sue finestre con RegisterTouchWindow per
+//** ricevere WM_TOUCH; una finestra registrata cosi' non riceve i messaggi
+//** WM_POINTER, quindi TouchWndProc non vedrebbe i tocchi e Windows li
+//** trasformerebbe comunque in mouse. HoloTelemetry non usa i gesti di FMX:
+//** se la finestra e' registrata (IsTouchWindow) la registrazione si toglie.
+//** Da sbloccato i tocchi non gestiti diventano mouse come prima (DefWindowProc).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.DisableLegacyTouch(hAWindow: HWND);
+begin
+    if hAWindow = 0 then
+        Exit;
+    try
+        if HoloIsTouchWindow(hAWindow, nil) then
+            TouchLog(Format('finestra $%x registrata a WM_TOUCH: tolta = %s',
+                [hAWindow, BoolToStr(HoloUnregisterTouchWindow(hAWindow), True)]));
+    except
+        // senza le funzioni del tocco (Windows molto vecchio) non c'e' nulla da togliere
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.RemoveTouchHook
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Rimettere la procedura originale della finestra (in chiusura).
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: la rimette solo se nessun altro ha sostituito la
+//** procedura dopo di noi; in ogni caso TouchWndProc smette di gestire i
+//** tocchi (oGTouchForm = nil) e passa tutto alla procedura originale.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.RemoveTouchHook;
+begin
+    oGTouchForm := nil;
+    if (hGTouchWnd <> 0) and IsWindow(hGTouchWnd) and
+        (GetWindowLongPtr(hGTouchWnd, GWLP_WNDPROC) = LONG_PTR(@TouchWndProc)) then
+    begin
+        SetWindowLongPtr(hGTouchWnd, GWLP_WNDPROC, iGFormWndProc);
+        hGTouchWnd := 0;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.UpdateTouchScreen
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Capire se gli MFD sono su uno schermo touch.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: con il layout bloccato si cercano fra i dispositivi di
+//** puntamento di Windows (GetPointerDevices) quelli di tipo touch e lo
+//** schermo a cui Windows associa ognuno. Gli MFD sono su uno schermo touch
+//** se il centro di almeno un MFD visibile cade su uno di quegli schermi:
+//** quello diventa hFTouchMonitor. Da sbloccato vale False. Viene
+//** ricontrollato dopo ogni disposizione degli MFD e ogni TOUCH_CHECK_SECONDS
+//** (schermo collegato dopo); se cambia, riapplica gli stili della finestra.
+//** Ogni volta toglie anche la registrazione al tocco di Windows 7, se FMX
+//** l'avesse rimessa (DisableLegacyTouch). Con lo schermo touch installa
+//** l'hook del mouse (SetMouseHook), senza lo toglie. Ricorda anche lo
+//** schermo touch degli MFD e tutti gli schermi touch.
+//** Se le funzioni di Windows non ci sono vale False.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.UpdateTouchScreen;
+var
+    aDevices: TArray<TPointerDeviceInfo>;
+    aTouch: TArray<HMONITOR>;
+    iCount: UINT32;
+    iDevice, iFrame, iTouch: Integer;
+    hWindow: HWND;
+    hTarget, hFrame: HMONITOR;
+    rPoint: TPoint;
+    bTouch: Boolean;
+begin
+    bTouch := False;
+    hWindow := 0;
+    hTarget := 0;
+    iTouch := -1;
+    aFTouchMonitors := nil;
+    if Handle <> nil then
+        hWindow := FmxHandleToHWND(Handle);
+    DisableLegacyTouch(hWindow);
+    if bFLocked and (hWindow <> 0) and (oFHost <> nil) then
+    try
+        iCount := 0;
+        if HoloGetPointerDevices(iCount, nil) and (iCount > 0) then
+        begin
+            SetLength(aDevices, iCount);
+            if HoloGetPointerDevices(iCount, @aDevices[0]) then
+                for iDevice := 0 to Integer(iCount) - 1 do
+                    if aDevices[iDevice].iDeviceType = POINTER_DEVICE_TOUCH then
+                    begin
+                        aTouch := aTouch + [aDevices[iDevice].hScreen];
+                        if not bGTouchDevicesLogged then
+                            TouchLog(Format('dispositivo %d: "%s", contatti %d, associato da Windows allo ' +
+                                'schermo $%x', [iDevice, string(PWideChar(@aDevices[iDevice].aProduct[0])),
+                                aDevices[iDevice].iMaxContacts, aDevices[iDevice].hScreen]));
+                    end;
+        end;
+        aFTouchMonitors := aTouch;
+        for iFrame := 0 to oFHost.iCount - 1 do
+        begin
+            if not oFHost.oFrame(iFrame).Visible then
+                Continue;
+            rPoint := rFrameScreenCenter(oFHost.oFrame(iFrame));
+            hFrame := MonitorFromPoint(rPoint, MONITOR_DEFAULTTONEAREST);
+            if not bGTouchDevicesLogged then
+                TouchLog(Format('MFD %d: centro %d, %d sullo schermo $%x', [iFrame, rPoint.X, rPoint.Y,
+                    hFrame]));
+            for iDevice := 0 to High(aTouch) do
+                if (iTouch < 0) and (aTouch[iDevice] = hFrame) then
+                begin
+                    iTouch := iDevice;
+                    hTarget := hFrame;
+                end;
+        end;
+        bGTouchDevicesLogged := True;
+        bTouch := iTouch >= 0;
+    except
+        bTouch := False;
+    end;
+    if bTouch then
+        hFTouchMonitor := hTarget
+    else
+        hFTouchMonitor := 0;
+    if bTouch = bFTouchScreen then
+        Exit;
+    TouchLog(Format('schermo touch degli MFD: %s (schermo $%x)', [BoolToStr(bTouch, True), hTarget]));
+    bFTouchScreen := bTouch;
+    if not bTouch then
+    begin
+        iFTouchPointer := -1;
+        iFTouchFrame := -1;
+    end;
+    SetMouseHook(bTouch);
+    ApplyWindowStyles;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmMain.rFormPoint
+//** Parametri di ingresso: oAForm: TCommonCustomForm; rAScreen: TPoint
+//** Parametri di uscita: Result: TPointF
+//** Scopo: Punto dello schermo (pixel fisici) nelle coordinate FMX di una finestra.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: ScreenToClient di Win32 sulla finestra, poi diviso per la
+//** sua scala (zoom di Windows del suo monitor): vale per la finestra
+//** principale e per quelle a tutto schermo, ognuna con la sua scala. Senza
+//** finestra un punto lontano da tutto.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmMain.rFormPoint(oAForm: TCommonCustomForm; const rAScreen: TPoint): TPointF;
+var
+    hWindow: HWND;
+    rPoint: TPoint;
+    dScale: Single;
+begin
+    Result := PointF(-100000, -100000);
+    if (oAForm = nil) or (oAForm.Handle = nil) then
+        Exit;
+    hWindow := FmxHandleToHWND(oAForm.Handle);
+    if hWindow = 0 then
+        Exit;
+    rPoint := rAScreen;
+    Winapi.Windows.ScreenToClient(hWindow, rPoint);
+    dScale := oAForm.Handle.Scale;
+    if dScale <= 0 then
+        dScale := 1;
+    Result := PointF(rPoint.X / dScale, rPoint.Y / dScale);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmMain.rFramePoint
+//** Parametri di ingresso: oAFrame: TMfdFrame; rAScreen: TPoint
+//** Parametri di uscita: Result: TPointF
+//** Scopo: Punto dello schermo (pixel fisici) nelle coordinate della finestra in cui sta l'MFD.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: la finestra e' quella a tutto schermo se l'MFD e' li'
+//** (Root del controllo), altrimenti la principale; il punto si passa poi
+//** ai metodi dell'MFD che lo vogliono "in coordinate della finestra".
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmMain.rFramePoint(oAFrame: TMfdFrame; const rAScreen: TPoint): TPointF;
+begin
+    if (oAFrame <> nil) and (oAFrame.Root <> nil) and (oAFrame.Root.GetObject is TCommonCustomForm) then
+        Result := rFormPoint(TCommonCustomForm(oAFrame.Root.GetObject), rAScreen)
+    else
+        Result := rFormPoint(Self, rAScreen);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmMain.bHandleTouch
+//** Parametri di ingresso: iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM
+//** Parametri di uscita: iAResult: LRESULT; Result: Boolean
+//** Scopo: Gestire un messaggio WM_POINTER di un tocco; True se e' gestito (non va a FMX).
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: solo con il layout bloccato e per dita e penne (il mouse
+//** segue la strada normale; da sbloccato il tocco resta mouse per spostare
+//** gli MFD). WM_POINTERACTIVATE risponde "non attivare" (il gioco resta in
+//** primo piano). Il primo dito che tocca un MFD viene seguito fino a quando
+//** si alza (TouchUp dell'MFD); gli altri dita, e i tocchi fuori dagli MFD,
+//** vengono solo consumati, cosi' nessun tocco diventa mouse. Se Windows
+//** toglie il dito alla finestra (WM_POINTERCAPTURECHANGED) il tocco viene
+//** annullato e il messaggio prosegue. Se arriva un WM_TOUCH (finestra
+//** registrata al tocco di Windows 7, che non riceverebbe WM_POINTER) la
+//** registrazione viene tolta subito (DisableLegacyTouch) e il messaggio
+//** prosegue: dal tocco successivo arrivano i WM_POINTER.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmMain.bHandleTouch(iAMsg: UINT; iAWParam: WPARAM; iALParam: LPARAM; hAWnd: HWND;
+    out iAResult: LRESULT): Boolean;
+var
+    iPointer, iFrame: Integer;
+    iKind: DWORD;
+    rScreen: TPoint;
+    rPoint: TPointF;
+begin
+    Result := False;
+    iAResult := 0;
+    if not ((iAMsg = WM_HOLO_POINTERDOWN) or (iAMsg = WM_HOLO_POINTERUPDATE) or (iAMsg = WM_HOLO_POINTERUP) or
+        (iAMsg = WM_HOLO_POINTERACTIVATE) or (iAMsg = WM_HOLO_POINTERCAPTURECHANGED) or
+        (iAMsg = WM_HOLO_TOUCH)) then
+        Exit;
+    iPointer := Integer(iAWParam and $FFFF);
+    if iAMsg = WM_HOLO_TOUCH then
+    begin
+        DisableLegacyTouch(hAWnd);
+        Exit;
+    end;
+    if iAMsg = WM_HOLO_POINTERCAPTURECHANGED then
+    begin
+        if (iPointer = iFTouchPointer) and (iFTouchFrame >= 0) and (iFTouchFrame < oFHost.iCount) then
+            oFHost.oFrame(iFTouchFrame).TouchCancel;
+        if iPointer = iFTouchPointer then
+        begin
+            iFTouchPointer := -1;
+            iFTouchFrame := -1;
+        end;
+        Exit;
+    end;
+    if not bFLocked or bGMainClosing or (oFHost = nil) then
+        Exit;
+    iKind := 0;
+    try
+        if not HoloGetPointerType(UINT32(iPointer), iKind) then
+        begin
+            TouchLog(Format('GetPointerType(%d) fallita', [iPointer]));
+            Exit;
+        end;
+    except
+        TouchLog('GetPointerType non disponibile');
+        Exit;
+    end;
+    if (iKind <> POINTER_KIND_TOUCH) and (iKind <> POINTER_KIND_PEN) then
+        Exit;
+    Result := True;
+    if iAMsg = WM_HOLO_POINTERACTIVATE then
+    begin
+        iAResult := POINTER_NO_ACTIVATE;
+        Exit;
+    end;
+    if bFDialogOpen then
+        Exit;
+    // punto dello schermo (pixel fisici): ogni MFD lo converte nelle coordinate della sua finestra
+    rScreen := Point(SmallInt(iALParam and $FFFF), SmallInt((iALParam shr 16) and $FFFF));
+    if iAMsg = WM_HOLO_POINTERDOWN then
+    begin
+        if iFTouchPointer >= 0 then
+            Exit;
+        for iFrame := 0 to oFHost.iCount - 1 do
+            if oFHost.oFrame(iFrame).bTouchDown(rFramePoint(oFHost.oFrame(iFrame), rScreen)) then
+            begin
+                iFTouchPointer := iPointer;
+                iFTouchFrame := iFrame;
+                Break;
+            end;
+        TouchLog(Format('tocco %d (tipo %d) in %d, %d: MFD %d', [iPointer, iKind, rScreen.X, rScreen.Y,
+            iFTouchFrame]));
+    end
+    else if (iAMsg = WM_HOLO_POINTERUP) and (iPointer = iFTouchPointer) then
+    begin
+        if (iFTouchFrame >= 0) and (iFTouchFrame < oFHost.iCount) then
+        begin
+            rPoint := rFramePoint(oFHost.oFrame(iFTouchFrame), rScreen);
+            oFHost.oFrame(iFTouchFrame).TouchUp(rPoint);
+        end;
+        iFTouchPointer := -1;
+        iFTouchFrame := -1;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.SetMouseHook
+//** Parametri di ingresso: bAActive: Boolean
+//** Parametri di uscita: nessuno
+//** Scopo: Installare o togliere l'hook del mouse di basso livello (MouseHookProc).
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: l'hook gira nel thread principale (che ha il ciclo dei
+//** messaggi); serve solo con gli MFD su uno schermo touch.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.SetMouseHook(bAActive: Boolean);
+begin
+    if bAActive and (hGMouseHook = 0) then
+    begin
+        oGTouchForm := Self;
+        hGMouseHook := SetWindowsHookEx(HOOK_MOUSE_LL, @MouseHookProc, HInstance, 0);
+        TouchLog(Format('hook del mouse installato: %s', [BoolToStr(hGMouseHook <> 0, True)]));
+    end
+    else if not bAActive and (hGMouseHook <> 0) then
+    begin
+        UnhookWindowsHookEx(hGMouseHook);
+        hGMouseHook := 0;
+        bFHookTouch := False;
+        TouchLog('hook del mouse tolto');
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.UpdateClickHook
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Avviare l'hook dei clic sopra gli MFD con il layout bloccato, fermarlo da sbloccato.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//** Funzionamento: serve la finestra di servizio (hFHotkeyWnd) a cui l'hook
+//** manda i clic; se non c'e' ancora, riprova alla prossima chiamata. In
+//** chiusura non riparte.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.UpdateClickHook;
+begin
+    if bFLocked and not bGMainClosing and (hFHotkeyWnd <> 0) then
+    begin
+        if oFClickHook = nil then
+        begin
+            hGClickWnd := hFHotkeyWnd;
+            oFClickHook := TClickHookThread.Create(False);
+        end;
+    end
+    else
+        StopClickHook;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.StopClickHook
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Fermare il thread dell'hook dei clic (toglie l'hook) e dimenticare il clic in corso.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//** Funzionamento: manda WM_QUIT al thread (riprova per un attimo se la sua
+//** coda dei messaggi non esiste ancora) e lo aspetta.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.StopClickHook;
+var
+    iTry: Integer;
+begin
+    bGClickHot := False;
+    if oFClickHook = nil then
+        Exit;
+    oFClickHook.Terminate;
+    for iTry := 1 to 100 do
+    begin
+        if PostThreadMessage(oFClickHook.ThreadID, WM_QUIT, 0, 0) or oFClickHook.Finished then
+            Break;
+        Sleep(5);
+    end;
+    oFClickHook.WaitFor;
+    FreeAndNil(oFClickHook);
+    hGClickWnd := 0;
+    if (iFClickFrame >= 0) and (oFHost <> nil) and (iFClickFrame < oFHost.iCount) then
+        oFHost.oFrame(iFClickFrame).TouchCancel;
+    iFClickFrame := -1;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.HandleHookClick
+//** Parametri di ingresso: bADown: Boolean; rAScreenPoint: TPoint
+//** Parametri di uscita: nessuno
+//** Scopo: Usare come tocco sull'MFD un clic del mouse preso dall'hook (ClickHookProc).
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: il punto dello schermo (pixel fisici) diventa, per ogni
+//** MFD, un punto della sua finestra (rFramePoint: la principale o una a
+//** tutto schermo). Pressione: con il layout bloccato e
+//** nessuna finestra di dialogo aperta, l'MFD sotto il punto inizia un
+//** tocco (bTouchDown ricorda il comando o il tasto di pagina). Rilascio:
+//** l'MFD della pressione conclude il tocco (TouchUp esegue il comando o
+//** cambia pagina se il mouse si alza sullo stesso elemento).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.HandleHookClick(bADown: Boolean; const rAScreenPoint: TPoint);
+var
+    iFrame: Integer;
+begin
+    if bGMainClosing or (oFHost = nil) then
+        Exit;
+    if bADown then
+    begin
+        iFClickFrame := -1;
+        if not bFLocked or bFDialogOpen then
+            Exit;
+        for iFrame := 0 to oFHost.iCount - 1 do
+            if oFHost.oFrame(iFrame).bTouchDown(rFramePoint(oFHost.oFrame(iFrame), rAScreenPoint)) then
+            begin
+                iFClickFrame := iFrame;
+                Break;
+            end;
+        TouchLog(Format('hook: clic in %d, %d: MFD %d', [rAScreenPoint.X, rAScreenPoint.Y, iFClickFrame]));
+    end
+    else if (iFClickFrame >= 0) and (iFClickFrame < oFHost.iCount) then
+    begin
+        oFHost.oFrame(iFClickFrame).TouchUp(rFramePoint(oFHost.oFrame(iFClickFrame), rAScreenPoint));
+        iFClickFrame := -1;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmMain.bHandlePromotedTouch
+//** Parametri di ingresso: iAMsg: WPARAM; rAScreenPoint: TPoint
+//** Parametri di uscita: Result: Boolean
+//** Scopo: Usare come tocco un messaggio del mouse ricavato da un tocco; True se va bloccato.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: solo con il layout bloccato, lo schermo touch e nessuna
+//** finestra di dialogo aperta. Un tocco iniziato sopra un MFD (pressione
+//** del tasto sinistro) viene seguito fino al rilascio: pressione =
+//** bTouchDown, rilascio = TouchUp; tutti i suoi messaggi (anche i movimenti,
+//** anche se il dito esce dall'MFD) vengono bloccati. Sopra un MFD si
+//** bloccano anche i movimenti senza tasto premuto, che sposterebbero il
+//** cursore sullo schermo touch. Fuori dagli MFD il messaggio prosegue.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmMain.bHandlePromotedTouch(iAMsg: WPARAM; const rAScreenPoint: TPoint): Boolean;
+var
+    rForm: TPointF;
+    iFrame, iOver: Integer;
+begin
+    Result := False;
+    if not bFLocked or not bFTouchScreen or bFDialogOpen or bGMainClosing or (oFHost = nil) then
+    begin
+        bFHookTouch := False;
+        Exit;
+    end;
+    iOver := -1;
+    rForm := PointF(0, 0);
+    for iFrame := 0 to oFHost.iCount - 1 do
+    begin
+        rForm := rFramePoint(oFHost.oFrame(iFrame), rAScreenPoint);
+        if oFHost.oFrame(iFrame).Visible and
+            oFHost.oFrame(iFrame).LocalRect.Contains(oFHost.oFrame(iFrame).AbsoluteToLocal(rForm)) then
+        begin
+            iOver := iFrame;
+            Break;
+        end;
+    end;
+    case iAMsg of
+        WM_LBUTTONDOWN:
+            if iOver >= 0 then
+            begin
+                bFHookTouch := oFHost.oFrame(iOver).bTouchDown(rForm);
+                iFTouchFrame := iOver;
+                TouchLog(Format('hook: tocco in %d, %d: MFD %d', [rAScreenPoint.X, rAScreenPoint.Y, iOver]));
+                Result := True;
+            end;
+        WM_LBUTTONUP:
+            if bFHookTouch then
+            begin
+                if (iFTouchFrame >= 0) and (iFTouchFrame < oFHost.iCount) then
+                    oFHost.oFrame(iFTouchFrame).TouchUp(rFramePoint(oFHost.oFrame(iFTouchFrame),
+                        rAScreenPoint));
+                bFHookTouch := False;
+                iFTouchFrame := -1;
+                Result := True;
+            end
+            else
+                Result := iOver >= 0;
+    else
+        Result := bFHookTouch or (iOver >= 0);
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
 //** Nome procedura: TfrmMain.UpdateHotZone
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
-//** Scopo: Seguire il mouse sopra la barra comandi e i tasti di cambio pagina degli MFD.
-//** Data Ultima Modifica: 18/12/2026
+//** Scopo: Seguire il mouse sopra la barra comandi, i tasti di cambio pagina e i comandi degli MFD.
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
-//** Funzionamento: a ogni tick controlla (coordinate FMX, quindi corrette
-//** anche con lo zoom di Windows) se il mouse e' sopra la barra e sopra
-//** quale tasto di pagina; il tasto sotto il mouse si illumina
-//** (SetHotButton). Con il layout bloccato, quando il mouse entra o esce da
+//** Funzionamento: a ogni tick controlla (il cursore in pixel dello schermo,
+//** convertito nelle coordinate FMX della finestra di ogni MFD, quindi
+//** corrette anche con lo zoom di Windows e nelle finestre a tutto schermo)
+//** se il mouse e' sopra la barra e sopra quale tasto di pagina (compreso
+//** il tasto "tutto schermo"); il tasto sotto il mouse si illumina
+//** (SetHotButton). Con il layout bloccato e l'opzione "Comandi dagli MFD"
+//** gli MFD seguono anche i comandi delle pagine (bTrackCommands): un
+//** comando sotto il mouse conta come un tasto di pagina. Con il layout
+//** bloccato, quando il mouse entra o esce da
 //** queste zone cambia lo stile della finestra, cosi' il click arriva al
 //** pulsante al primo colpo; la barra si evidenzia in entrambe le modalita'.
+//** Per l'hook dei clic (ClickHookProc) scrive a ogni tick se il mouse e'
+//** sopra un tasto di pagina o un comando con il layout bloccato e il
+//** cursore di Windows visibile (bGClickHot) e in quale punto.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.UpdateHotZone;
 var
-    rMousePos: TPointF;
+    rMousePos, rFramePos: TPointF;
+    rCursor: TPoint;
     rBarRect: TRectF;
-    bOverBar, bOverPage: Boolean;
+    bOverBar, bOverPage, bCommands: Boolean;
     eButton: TPageButton;
     iFrame: Integer;
+    rCursorInfo: TCursorInfo;
 begin
     bOverBar := False;
     bOverPage := False;
-    rMousePos := ScreenToClient(Screen.MousePos);
+    // cursore in pixel dello schermo: ogni MFD lo converte nella sua finestra (principale o a tutto schermo)
+    if not GetCursorPos(rCursor) then
+        rCursor := Point(-100000, -100000);
+    rMousePos := rFormPoint(Self, rCursor);
+    bCommands := bFLocked and Visible and not bFDialogOpen and bWidgetCommands;
     for iFrame := 0 to oFHost.iCount - 1 do
     begin
+        rFramePos := rFramePoint(oFHost.oFrame(iFrame), rCursor);
         eButton := pbNone;
         if Visible and not bFDialogOpen then
-            eButton := oFHost.oFrame(iFrame).eButtonAtForm(rMousePos);
+            eButton := oFHost.oFrame(iFrame).eButtonAtForm(rFramePos);
         oFHost.oFrame(iFrame).SetHotButton(eButton);
         if eButton <> pbNone then
+            bOverPage := True;
+        if oFHost.oFrame(iFrame).bTrackCommands(rFramePos, bCommands, bFTouchScreen) then
             bOverPage := True;
     end;
     if Visible and oFToolbar.Visible and not bFDialogOpen then
@@ -1194,6 +2432,14 @@ begin
         rBarRect.Inflate(4, 4);
         bOverBar := rBarRect.Contains(rMousePos);
     end;
+    // per l'hook dei clic: solo con il layout bloccato e il cursore di Windows visibile (con il cursore
+    // nascosto, per esempio in volo, i clic sono del gioco anche se il cursore e' fermo sopra un MFD)
+    rCursorInfo := Default(TCursorInfo);
+    rCursorInfo.cbSize := SizeOf(rCursorInfo);
+    bGClickHot := bFLocked and bOverPage and not bFDialogOpen and GetCursorInfo(rCursorInfo) and
+        ((rCursorInfo.flags and CURSOR_SHOWING) <> 0);
+    if bGClickHot then
+        rGClickHotPoint := rCursorInfo.ptScreenPos;
     if (bOverBar = bFToolbarHot) and (bOverPage = bFPageButtonHot) then
         Exit;
     bFToolbarHot := bOverBar;
@@ -1402,7 +2648,7 @@ end;
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Prelevare l'ultimo pacchetto della telemetria e passarlo ai widget.
-//** Data Ultima Modifica: 29/11/2026
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
 //** Funzionamento: chiede al deposito il pacchetto piu' recente (solo se e'
 //** nuovo) e lo passa ai widget; aggiorna anche i widget quando cambia lo
@@ -1427,14 +2673,13 @@ begin
         oFHost.UpdateAll(rFFrame, bConnected);
         // gli eventi valgono una volta sola: i prossimi UpdateAll con questo pacchetto non li ripetono
         rFFrame.aEvents := nil;
-        UpdateAutoSkin;
+        UpdateTestSkin;
     end
     else if (bConnected <> bFConnected) or (bStale and not bFStale) then
     begin
         if bStale then
             rFFrame := Default(TTelemetryFrame);
         oFHost.UpdateAll(rFFrame, bConnected);
-        UpdateAutoSkin;
     end;
     bFConnected := bConnected;
     bFStale := bStale;
@@ -1447,11 +2692,13 @@ end;
 //** Parametri di ingresso: oSender: TObject
 //** Parametri di uscita: nessuno
 //** Scopo: Ciclo principale (~60 fps).
-//** Data Ultima Modifica: 27/11/2026
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
-//** Funzionamento: misura il tempo trascorso, gestisce la zona cliccabile
-//** della barra, preleva la telemetria, fa avanzare i widget e, una volta al
-//** secondo, aggiorna la misura dei pacchetti al secondo.
+//** Funzionamento: misura il tempo trascorso, ogni TOUCH_CHECK_SECONDS
+//** ricontrolla se gli MFD sono su uno schermo touch (UpdateTouchScreen),
+//** gestisce la zona cliccabile della barra, preleva la telemetria, fa
+//** avanzare i widget e, una volta al secondo, aggiorna la misura dei
+//** pacchetti al secondo.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.TimerTick(oSender: TObject);
@@ -1461,6 +2708,11 @@ begin
     dTime := rFClock.Elapsed.TotalSeconds;
     dDeltaTime := EnsureRange(dTime - dFLastTime, 0, 0.1);
     dFLastTime := dTime;
+    if dTime - dFTouchCheckT >= TOUCH_CHECK_SECONDS then
+    begin
+        dFTouchCheckT := dTime;
+        UpdateTouchScreen;
+    end;
     UpdateHotZone;
     PollTelemetry;
     oFHost.TickAll(dDeltaTime, oFConfig.bAnimations);
@@ -1476,37 +2728,64 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.CheckXeneonPresets
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Chiedere, se c'e' un Corsair Xeneon Edge, se aggiungere i suoi preset alle configurazioni.
+//** Data Ultima Modifica: 25/12/2026
+//***********************************************************************************************************
+//** Funzionamento: solo se la domanda non e' ancora stata fatta
+//** (eXeneonPresets = xpAsk) e un Xeneon Edge e' collegato
+//** (bXeneonConnected); senza Xeneon non chiede nulla e la domanda resta
+//** per un avvio in cui ci sara'. La risposta (Si / No) va nel .ini
+//** (PresetXeneon) e non si chiede piu': con Si i preset compaiono
+//** nell'elenco delle configurazioni del Setup, finche' l'Xeneon e'
+//** collegato.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.CheckXeneonPresets;
+begin
+    if bFDialogOpen or (oFConfig.eXeneonPresets <> xpAsk) or not bXeneonConnected then
+        Exit;
+    bFDialogOpen := True;
+    ApplyWindowStyles;
+    try
+        if bHoloConfirm(sTr('xeneon.title', 'Corsair Xeneon Edge'), sTr('xeneon.ask',
+            'E'' collegato un Corsair Xeneon Edge.' + sLineBreak + 'Aggiungere all''elenco delle ' +
+            'configurazioni dei widget i preset pronti per il suo schermo (FPS, combattimento, viaggio...)?' +
+            sLineBreak + 'Li trovi poi in Setup ' + #$2192 + ' Widget ' + #$2192 +
+            ' Configurazioni dei widget.'),
+            rFColors, sTr('xeneon.btn.yes', 'Aggiungi'), sTr('xeneon.btn.no', 'No, grazie')) then
+            oFConfig.eXeneonPresets := xpYes
+        else
+            oFConfig.eXeneonPresets := xpNo;
+        SaveConfig;
+    finally
+        bFDialogOpen := False;
+        if not bGMainClosing then
+            ApplyWindowStyles;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
 //** Nome procedura: TfrmMain.RunGameSetup
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Cercare il gioco e proporre di attivare la telemetria in user.cfg.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
-//** Funzionamento:
-//**   1. cerca i canali del gioco (aFindGameChannels); se non ne trova propone
-//**      di scegliere la cartella a mano;
-//**   2. per ogni canale supportato (versione 5 o successiva) con righe
-//**      mancanti o disattivate mostra cosa verra' scritto e chiede conferma;
-//**      per le righe disattivate chiede a parte se rimetterle a 1;
-//**   3. se Windows nega la scrittura propone di dare all'utente, con la
-//**      conferma da amministratore, il permesso di modificare il solo
-//**      user.cfg (ePatchElevated) e riprova;
-//**   4. alla fine riepiloga: canali aggiornati, gia' pronti, non supportati
-//**      e saltati; se ha modificato un user.cfg e Star Citizen e' in
-//**      esecuzione avvisa che bisogna riavviare il gioco;
-//**   5. usa la porta del primo canale pronto (riavviando il thread se cambia)
-//**      e segna la configurazione come fatta.
-//** Durante le finestre di dialogo l'overlay riceve i click (bFDialogOpen).
+//** Funzionamento: cerca i canali del gioco (aFindGameChannels); se non ne
+//** trova propone di scegliere la cartella a mano. Poi propone le modifiche
+//** a user.cfg per ogni canale (OfferChannelPatches, con il riepilogo
+//** completo) e segna la configurazione come fatta.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.RunGameSetup;
 var
     aChannels: TArray<TGameChannel>;
-    rChannel: TGameChannel;
-    sTitle, sFolder, sError, sSummary: string;
-    ePatch: TPatchResult;
-    bChanged, bFixDisabled: Boolean;
-    iPort: Integer;
+    sTitle, sFolder: string;
 begin
     if bFDialogOpen then
         Exit;
@@ -1534,78 +2813,7 @@ begin
             end;
             oFConfig.sGameFolder := sFolder;
         end;
-
-        bChanged := False;
-        iPort := 0;
-        sSummary := '';
-        for rChannel in aChannels do
-        begin
-            if not rChannel.bSupported then
-            begin
-                sSummary := sSummary + sTrFmt('setup.sum.unsupported', '%s (%s): versione non supportata',
-                    [rChannel.sName, rChannel.sVersion]) + sLineBreak;
-                Continue;
-            end;
-            if not rChannel.bNeedsChanges then
-            begin
-                sSummary := sSummary + sTrFmt('setup.sum.ready', '%s (%s): telemetria gia'' attiva',
-                    [rChannel.sName, rChannel.sVersion]) + sLineBreak;
-                if iPort = 0 then
-                    iPort := rChannel.iPort;
-                Continue;
-            end;
-            if not bHoloConfirm(sTitle, sTrFmt('setup.ask',
-                '%s (%s) - righe da aggiungere a user.cfg:' + sLineBreak + '%s' + sLineBreak +
-                'Aggiungerle? Il resto del file non cambia.',
-                [rChannel.sName, rChannel.sVersion, rChannel.sChangesText]), rFColors,
-                sTr('setup.btn.add', 'Aggiungi'), sTr('setup.btn.skip', 'Salta')) then
-            begin
-                sSummary := sSummary + sTrFmt('setup.sum.skipped', '%s: saltato', [rChannel.sName]) +
-                    sLineBreak;
-                Continue;
-            end;
-            bFixDisabled := rChannel.bHasDisabled and bHoloConfirm(sTitle, sTr('setup.askfix',
-                'Alcune righe sono gia'' nel file ma disattivate (0 o porta non valida).' + sLineBreak +
-                'Vuoi correggerle?'), rFColors, sTr('setup.btn.fix', 'Correggi'),
-                sTr('setup.btn.keep', 'Lascia cosi'''));
-            ePatch := ePatchUserCfg(rChannel.sFolder, bFixDisabled, sError);
-            if (ePatch = prAccessDenied) and bHoloConfirm(sTitle, sTr('setup.askadmin',
-                'Windows non permette di modificare user.cfg in questa cartella.' + sLineBreak +
-                'Vuoi dare al tuo utente il permesso di modificare solo questo file? Windows chiedera'' ' +
-                'la conferma da amministratore.'), rFColors,
-                sTr('setup.btn.admin', 'Amministratore'), sTr('setup.btn.cancel', 'Annulla')) then
-                ePatch := ePatchElevated(rChannel.sFolder, bFixDisabled, sError);
-            case ePatch of
-                prPatched:
-                    begin
-                        bChanged := True;
-                        if iPort = 0 then
-                            iPort := rInspectChannel(rChannel.sFolder).iPort;
-                        sSummary := sSummary + sTrFmt('setup.sum.patched', '%s (%s): user.cfg aggiornato',
-                            [rChannel.sName, rChannel.sVersion]) + sLineBreak;
-                    end;
-                prNothing:
-                    sSummary := sSummary + sTrFmt('setup.sum.nothing', '%s: nessuna modifica necessaria',
-                        [rChannel.sName]) + sLineBreak;
-            else
-                sSummary := sSummary + sTrFmt('setup.sum.error', '%s: modifica non riuscita (%s)',
-                    [rChannel.sName, sError]) + sLineBreak;
-            end;
-        end;
-
-        if sSummary <> '' then
-            HoloMessage(sTitle, TrimRight(sSummary), rFColors);
-        if bChanged and bIsGameRunning then
-            HoloMessage(sTitle, sTr('setup.restart',
-                'Star Citizen e'' in esecuzione: chiudilo e riavvialo perche'' la telemetria si attivi.'),
-                rFColors);
-
-        if (iPort > 0) and (iPort <> oFConfig.iTelemetryPort) then
-        begin
-            oFConfig.iTelemetryPort := iPort;
-            StopTelemetry;
-            StartTelemetry;
-        end;
+        OfferChannelPatches(aChannels, False);
         oFConfig.bGameSetupDone := True;
         SaveConfig;
     finally
@@ -1618,17 +2826,176 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.CheckUserCfg
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: All'avvio, controllare che user.cfg della cartella del gioco scelta abbia le righe necessarie.
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: si usa quando la configurazione del gioco e' gia' stata
+//** fatta. I canali sono quelli della cartella scelta (aChannelsInFolder:
+//** la cartella stessa o le sue sottocartelle LIVE, PTU...), senza cercare
+//** negli altri dischi; se nel .ini non c'e' una cartella, quelli trovati nei
+//** percorsi abituali. Se la cartella scelta non contiene piu' il gioco (es.
+//** spostato o disco scollegato) riparte la configurazione completa
+//** (RunGameSetup). Altrimenti OfferChannelPatches in modo silenzioso: se a
+//** un canale manca una riga, o ne ha una disattivata, propone di
+//** aggiungerla; se e' tutto a posto non mostra nulla (riprende solo la
+//** porta da user.cfg, se e' cambiata).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.CheckUserCfg;
+var
+    aChannels: TArray<TGameChannel>;
+begin
+    if bFDialogOpen then
+        Exit;
+    if oFConfig.sGameFolder <> '' then
+        aChannels := aChannelsInFolder(oFConfig.sGameFolder)
+    else
+        aChannels := aFindGameChannels('');
+    if Length(aChannels) = 0 then
+    begin
+        if oFConfig.sGameFolder <> '' then
+            RunGameSetup;
+        Exit;
+    end;
+    bFDialogOpen := True;
+    ApplyWindowStyles;
+    try
+        OfferChannelPatches(aChannels, True);
+    finally
+        bFDialogOpen := False;
+        if not bGMainClosing then
+            ApplyWindowStyles;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.OfferChannelPatches
+//** Parametri di ingresso: aAChannels: TArray<TGameChannel>; bAQuiet: Boolean
+//** Parametri di uscita: nessuno
+//** Scopo: Proporre di aggiungere a user.cfg dei canali aAChannels le righe della telemetria mancanti.
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento:
+//**   1. per ogni canale supportato (versione 5 o successiva) con righe
+//**      mancanti o disattivate mostra cosa verra' scritto e chiede conferma;
+//**      per le righe disattivate chiede a parte se rimetterle a 1;
+//**   2. se Windows nega la scrittura propone di dare all'utente, con la
+//**      conferma da amministratore, il permesso di modificare il solo
+//**      user.cfg (ePatchElevated) e riprova;
+//**   3. alla fine riepiloga: canali aggiornati, saltati, non riusciti e (se
+//**      non bAQuiet) anche quelli gia' pronti e non supportati; se ha
+//**      modificato un user.cfg e Star Citizen e' in esecuzione avvisa di
+//**      riavviarlo. Con bAQuiet e nulla da cambiare non mostra nulla;
+//**   4. se la porta di user.cfg e' diversa da quella del .ini la salva e
+//**      riavvia il thread della telemetria.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.OfferChannelPatches(const aAChannels: TArray<TGameChannel>; bAQuiet: Boolean);
+var
+    rChannel: TGameChannel;
+    sTitle, sError, sSummary: string;
+    ePatch: TPatchResult;
+    bChanged, bFixDisabled: Boolean;
+    iPort: Integer;
+begin
+    sTitle := sTr('gamesetup.title', 'Configurazione del gioco');
+    bChanged := False;
+    iPort := 0;
+    sSummary := '';
+    for rChannel in aAChannels do
+    begin
+        if not rChannel.bSupported then
+        begin
+            if not bAQuiet then
+                sSummary := sSummary + sTrFmt('setup.sum.unsupported', '%s (%s): versione non supportata',
+                    [rChannel.sName, rChannel.sVersion]) + sLineBreak;
+            Continue;
+        end;
+        if not rChannel.bNeedsChanges then
+        begin
+            if not bAQuiet then
+                sSummary := sSummary + sTrFmt('setup.sum.ready', '%s (%s): telemetria gia'' attiva',
+                    [rChannel.sName, rChannel.sVersion]) + sLineBreak;
+            if iPort = 0 then
+                iPort := rChannel.iPort;
+            Continue;
+        end;
+        if not bHoloConfirm(sTitle, sTrFmt('setup.ask',
+            '%s (%s) - righe da aggiungere a user.cfg:' + sLineBreak + '%s' + sLineBreak +
+            'Aggiungerle? Il resto del file non cambia.',
+            [rChannel.sName, rChannel.sVersion, rChannel.sChangesText]), rFColors,
+            sTr('setup.btn.add', 'Aggiungi'), sTr('setup.btn.skip', 'Salta')) then
+        begin
+            sSummary := sSummary + sTrFmt('setup.sum.skipped', '%s: saltato', [rChannel.sName]) + sLineBreak;
+            Continue;
+        end;
+        bFixDisabled := rChannel.bHasDisabled and bHoloConfirm(sTitle, sTr('setup.askfix',
+            'Alcune righe sono gia'' nel file ma disattivate (0 o porta non valida).' + sLineBreak +
+            'Vuoi correggerle?'), rFColors, sTr('setup.btn.fix', 'Correggi'),
+            sTr('setup.btn.keep', 'Lascia cosi'''));
+        ePatch := ePatchUserCfg(rChannel.sFolder, bFixDisabled, sError);
+        if (ePatch = prAccessDenied) and bHoloConfirm(sTitle, sTr('setup.askadmin',
+            'Windows non permette di modificare user.cfg in questa cartella.' + sLineBreak +
+            'Vuoi dare al tuo utente il permesso di modificare solo questo file? Windows chiedera'' ' +
+            'la conferma da amministratore.'), rFColors,
+            sTr('setup.btn.admin', 'Amministratore'), sTr('setup.btn.cancel', 'Annulla')) then
+            ePatch := ePatchElevated(rChannel.sFolder, bFixDisabled, sError);
+        case ePatch of
+            prPatched:
+                begin
+                    bChanged := True;
+                    if iPort = 0 then
+                        iPort := rInspectChannel(rChannel.sFolder).iPort;
+                    sSummary := sSummary + sTrFmt('setup.sum.patched', '%s (%s): user.cfg aggiornato',
+                        [rChannel.sName, rChannel.sVersion]) + sLineBreak;
+                end;
+            prNothing:
+                sSummary := sSummary + sTrFmt('setup.sum.nothing', '%s: nessuna modifica necessaria',
+                    [rChannel.sName]) + sLineBreak;
+        else
+            sSummary := sSummary + sTrFmt('setup.sum.error', '%s: modifica non riuscita (%s)',
+                [rChannel.sName, sError]) + sLineBreak;
+        end;
+    end;
+
+    if sSummary <> '' then
+        HoloMessage(sTitle, TrimRight(sSummary), rFColors);
+    if bChanged and bIsGameRunning then
+        HoloMessage(sTitle, sTr('setup.restart',
+            'Star Citizen e'' in esecuzione: chiudilo e riavvialo perche'' la telemetria si attivi.'),
+            rFColors);
+
+    if (iPort > 0) and (iPort <> oFConfig.iTelemetryPort) then
+    begin
+        oFConfig.iTelemetryPort := iPort;
+        SaveConfig;
+        StopTelemetry;
+        StartTelemetry;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
 //** Nome procedura: TfrmMain.RunStartup
 //** Parametri di ingresso: nessuno
 //** Parametri di uscita: nessuno
 //** Scopo: Fasi iniziali messe in coda dal costruttore: avviso legale, primo avvio, configurazione del gioco.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 25/12/2026
 //***********************************************************************************************************
 //** Funzionamento: come in HoloInput, se l'avviso legale (Holo.Disclaimer)
 //** non e' ancora stato accettato lo mostra per primo: rifiutandolo
 //** l'applicazione si chiude e non si va oltre. Poi, al primo avvio, la
-//** procedura RunFirstBoot; altrimenti, se la configurazione del gioco non
-//** e' ancora stata fatta e non si e' in modalita' TestApp, RunGameSetup.
+//** procedura RunFirstBoot; altrimenti (non in modalita' TestApp), se la
+//** configurazione del gioco non e' ancora stata fatta RunGameSetup, se e'
+//** gia' stata fatta il controllo di user.cfg nella cartella del gioco
+//** scelta (CheckUserCfg). Poi, se c'e' un Corsair Xeneon Edge e non e'
+//** ancora stato chiesto, se aggiungere i suoi preset (CheckXeneonPresets).
 //** Alla fine il messaggio dopo un aggiornamento o il controllo di una nuova
 //** versione su GitHub (StartupUpdateCheck).
 //***********************************************************************************************************
@@ -1641,8 +3008,15 @@ begin
         Exit;
     if bFFirstBoot then
         RunFirstBoot
-    else if not oFConfig.bGameSetupDone and not bFTestApp then
-        RunGameSetup;
+    else if not bFTestApp then
+    begin
+        if not oFConfig.bGameSetupDone then
+            RunGameSetup
+        else
+            CheckUserCfg;
+    end;
+    if not bGMainClosing then
+        CheckXeneonPresets;
     if not bGMainClosing then
         StartupUpdateCheck;
 end;
@@ -1950,13 +3324,14 @@ end;
 //** Parametri di ingresso: bAValue: Boolean
 //** Parametri di uscita: nessuno
 //** Scopo: Passare tra layout bloccato e sbloccato.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: aggiorna gli MFD (modificabili o no), la barra e l'icona
 //** della tray (da bloccato la barra sparisce e c'e' l'icona, da sbloccato
 //** il contrario: UpdateTrayIcon), la geometria della finestra (tutto il
 //** desktop da sbloccato) e gli stili; quando si blocca salva nel .ini
-//** posizioni, dimensioni e pagine cambiate.
+//** posizioni, dimensioni e pagine cambiate. I gruppi a tutto schermo
+//** restano tali in tutte e due le modalita' (il layout li riapre).
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.SetLocked(bAValue: Boolean);
@@ -1986,7 +3361,7 @@ end;
 //** Parametri di uscita: nessuno
 //** Scopo: Copiare nella configurazione le posizioni sul desktop di tutti gli MFD visibili (e le
 //**        dimensioni, se non sono quelle di partenza).
-//** Data Ultima Modifica: 05/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: con l'aggancio magnetico un trascinamento o un
 //** ridimensionamento puo' spostare un intero gruppo, quindi si salvano tutti;
@@ -1995,6 +3370,7 @@ end;
 //** layout Cockpit l'ha rimpicciolito o perche' ha seguito un MFD agganciato
 //** che si ridimensionava, si salvano anche le sue dimensioni: cosi' passando
 //** a Personalizzato gli MFD restano come sono e non si sovrappongono.
+//** Gli MFD in una finestra a tutto schermo vengono saltati.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.StoreMfdPositions;
@@ -2007,7 +3383,8 @@ begin
     begin
         oFrame := oFHost.oFrame(iFrame);
         iEntry := oFrame.iIndex;
-        if not oFrame.Visible or (iEntry < 0) or (iEntry > High(oFConfig.aMfds)) then
+        if not oFrame.Visible or (iEntry < 0) or (iEntry > High(oFConfig.aMfds)) or
+            (oFrame.Parent <> oFContainer) then
             Continue;
         oFConfig.aMfds[iEntry].iX := Round(rFFormOrigin.X + oFrame.Position.X);
         oFConfig.aMfds[iEntry].iY := Round(rFFormOrigin.Y + oFrame.Position.Y);
@@ -2027,16 +3404,21 @@ end;
 //** Parametri di ingresso: oSender: TObject
 //** Parametri di uscita: nessuno
 //** Scopo: Memorizzare la nuova posizione di un MFD trascinato.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 20/12/2026
 //***********************************************************************************************************
 //** Funzionamento: come in HoloInput, spostare anche un solo MFD porta il
 //** layout a "Personalizzato": tutti gli MFD restano dove sono (le loro X/Y
 //** sono gia' quelle calcolate dal layout precedente) e da quel momento
 //** usano le proprie coordinate. Il .ini viene scritto quando si blocca.
+//** Se l'elenco veniva da un preset dell'Xeneon, il preset non e' piu'
+//** quello attivo: all'avvio non si ricalcola e la disposizione resta questa.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.MfdMoved(oSender: TObject);
 begin
+    // spostato a mano: la disposizione non e' piu' quella del preset (non va ricalcolata all'avvio)
+    if iPresetOfActiveSet(oFConfig.sActiveSet) >= 0 then
+        oFConfig.sActiveSet := '';
     oFConfig.eLayout := lmCustom;
     StoreMfdPositions;
     bFDirty := True;
@@ -2050,13 +3432,14 @@ end;
 //** Parametri di ingresso: oSender: TObject
 //** Parametri di uscita: nessuno
 //** Scopo: Memorizzare le nuove dimensioni di un MFD ridimensionato col mouse.
-//** Data Ultima Modifica: 28/11/2026
+//** Data Ultima Modifica: 20/12/2026
 //***********************************************************************************************************
 //** Funzionamento: salva larghezza e altezza nella configurazione (cosi' il
 //** Setup mostra i nuovi valori). Con un layout predefinito il layout resta
 //** quello scelto e la disposizione viene ricalcolata con le nuove misure;
 //** con Personalizzato si salvano anche le posizioni, perche' allargando dal
 //** lato sinistro o superiore l'MFD si sposta e quelli agganciati lo seguono.
+//** Come in MfdMoved, un preset dell'Xeneon smette di essere quello attivo.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.MfdResized(oSender: TObject);
@@ -2064,6 +3447,9 @@ var
     oFrame: TMfdFrame;
 begin
     oFrame := oSender as TMfdFrame;
+    // ridimensionato a mano: la disposizione non e' piu' quella del preset
+    if iPresetOfActiveSet(oFConfig.sActiveSet) >= 0 then
+        oFConfig.sActiveSet := '';
     if (oFrame.iIndex >= 0) and (oFrame.iIndex <= High(oFConfig.aMfds)) then
     begin
         oFConfig.aMfds[oFrame.iIndex].iW := iMfdSize(Round(oFrame.Width));
@@ -2102,20 +3488,568 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.MfdMaximize
+//** Parametri di ingresso: oSender: TObject
+//** Parametri di uscita: nessuno
+//** Scopo: Tasto "tutto schermo" premuto su un MFD: ingrandire o ridurre il suo gruppo.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: il tasto puo' essere premuto dentro una finestra a
+//** tutto schermo, che va chiusa: l'operazione viene messa in coda
+//** (ToggleMaximize) per non distruggere la finestra mentre sta ancora
+//** gestendo il clic o il tocco. Si passa l'elemento della configurazione
+//** e non l'MFD, che nel frattempo potrebbe essere stato ricreato.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.MfdMaximize(oSender: TObject);
+var
+    iEntry: Integer;
+begin
+    iEntry := (oSender as TMfdFrame).iIndex;
+    TThread.ForceQueue(nil,
+        procedure
+        begin
+            if not bGMainClosing then
+                ToggleMaximize(iEntry);
+        end);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.ToggleMaximize
+//** Parametri di ingresso: iAEntry: Integer
+//** Parametri di uscita: nessuno
+//** Scopo: Ingrandire a tutto schermo il gruppo dell'MFD iAEntry, o ridurlo se e' gia' ingrandito.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: con il layout bloccato o sbloccato, ma senza finestre di
+//** dialogo aperte.
+//**  1. MFD gia' in una finestra a tutto schermo: tutti gli MFD di quella
+//**     finestra perdono il segno TuttoSchermo e tornano al loro posto;
+//**  2. altrimenti, se l'MFD non e' sul monitor principale, il suo gruppo
+//**     magnetico (aMagnetGroup) prende il segno; un monitor ha un solo
+//**     gruppo a tutto schermo, quindi quello che c'era gia' su quel
+//**     monitor perde il segno;
+//**  3. salva la configurazione e rifa' il layout, che chiude e riapre le
+//**     finestre a tutto schermo secondo i segni (ApplySavedMax).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.ToggleMaximize(iAEntry: Integer);
+var
+    oFrame, oItem: TMfdFrame;
+    oView: TMaxView;
+    hMon: HMONITOR;
+    bPrimary: Boolean;
+    iFrame: Integer;
+
+    //***********************************************************************************************************
+    //***********************************************************************************************************
+    //** Autore: Citizen GattoMatto
+    //** Nome procedura: SetFlag
+    //** Parametri di ingresso: oAFrame: TMfdFrame; bAValue: Boolean
+    //** Parametri di uscita: nessuno
+    //** Scopo: Impostare il segno TuttoSchermo dell'MFD nella configurazione.
+    //** Data Ultima Modifica: 31/12/2026
+    //***********************************************************************************************************
+    //***********************************************************************************************************
+    procedure SetFlag(oAFrame: TMfdFrame; bAValue: Boolean);
+    begin
+        if (oAFrame.iIndex >= 0) and (oAFrame.iIndex <= High(oFConfig.aMfds)) then
+            oFConfig.aMfds[oAFrame.iIndex].bMaximized := bAValue;
+    end;
+
+begin
+    if bFDialogOpen or (oFHost = nil) then
+        Exit;
+    oFrame := nil;
+    for iFrame := 0 to oFHost.iCount - 1 do
+        if oFHost.oFrame(iFrame).iIndex = iAEntry then
+            oFrame := oFHost.oFrame(iFrame);
+    if oFrame = nil then
+        Exit;
+    oView := oMaxViewOf(oFrame);
+    if oView <> nil then
+    begin
+        for oItem in oView.aFrames do
+            SetFlag(oItem, False);
+    end
+    else
+    begin
+        hMon := hFrameMonitor(oFrame, bPrimary);
+        if bPrimary then
+            Exit;
+        for oView in aFMaxViews do
+            if oView.hScreen = hMon then
+                for oItem in oView.aFrames do
+                    SetFlag(oItem, False);
+        for oItem in oFrame.aMagnetGroup do
+            SetFlag(oItem, True);
+    end;
+    SaveConfig;
+    bFDirty := False;
+    LayoutWidgets;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmMain.oMaxViewOf
+//** Parametri di ingresso: oAFrame: TMfdFrame
+//** Parametri di uscita: Result: TMaxView
+//** Scopo: Finestra a tutto schermo che contiene l'MFD, nil se e' nella finestra principale.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmMain.oMaxViewOf(oAFrame: TMfdFrame): TMaxView;
+var
+    oView: TMaxView;
+    oItem: TMfdFrame;
+begin
+    Result := nil;
+    for oView in aFMaxViews do
+        for oItem in oView.aFrames do
+            if oItem = oAFrame then
+                Exit(oView);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmMain.rFrameScreenCenter
+//** Parametri di ingresso: oAFrame: TMfdFrame
+//** Parametri di uscita: Result: TPoint
+//** Scopo: Centro dell'MFD in pixel dello schermo, qualunque sia la finestra in cui si trova.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: centro in coordinate della sua finestra (LocalToAbsolute),
+//** moltiplicato per la scala di quella finestra e portato sullo schermo
+//** (ClientToScreen di Win32).
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmMain.rFrameScreenCenter(oAFrame: TMfdFrame): TPoint;
+var
+    oForm: TCommonCustomForm;
+    hForm: HWND;
+    rCenter: TPointF;
+    dScale: Single;
+begin
+    Result := Point(0, 0);
+    oForm := Self;
+    if (oAFrame.Root <> nil) and (oAFrame.Root.GetObject is TCommonCustomForm) then
+        oForm := TCommonCustomForm(oAFrame.Root.GetObject);
+    if oForm.Handle = nil then
+        Exit;
+    hForm := FmxHandleToHWND(oForm.Handle);
+    if hForm = 0 then
+        Exit;
+    dScale := oForm.Handle.Scale;
+    if dScale <= 0 then
+        dScale := 1;
+    rCenter := oAFrame.LocalToAbsolute(oAFrame.LocalRect.CenterPoint);
+    Result := Point(Round(rCenter.X * dScale), Round(rCenter.Y * dScale));
+    Winapi.Windows.ClientToScreen(hForm, Result);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TfrmMain.hFrameMonitor
+//** Parametri di ingresso: oAFrame: TMfdFrame; bAPrimary: Boolean (out)
+//** Parametri di uscita: Result: HMONITOR; bAPrimary: Boolean
+//** Scopo: Monitor su cui si trova l'MFD (della sua finestra a tutto schermo, se c'e') e se e' il principale.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: fuori dalle finestre a tutto schermo e' il monitor del
+//** centro dell'MFD (il piu' vicino se il centro e' fuori da tutti). Se le
+//** informazioni del monitor non si leggono lo si considera principale
+//** (niente tutto schermo).
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TfrmMain.hFrameMonitor(oAFrame: TMfdFrame; out bAPrimary: Boolean): HMONITOR;
+var
+    oView: TMaxView;
+    rInfo: TMonitorInfo;
+begin
+    oView := oMaxViewOf(oAFrame);
+    if oView <> nil then
+        Result := oView.hScreen
+    else
+        Result := MonitorFromPoint(rFrameScreenCenter(oAFrame), MONITOR_DEFAULTTONEAREST);
+    FillChar(rInfo, SizeOf(rInfo), 0);
+    rInfo.cbSize := SizeOf(rInfo);
+    bAPrimary := not GetMonitorInfo(Result, @rInfo) or
+        ((rInfo.dwFlags and MONITORINFOF_PRIMARY) <> 0);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.OpenMaxView
+//** Parametri di ingresso: hAMonitor: HMONITOR; aAFrames: TArray<TMfdFrame>
+//** Parametri di uscita: nessuno
+//** Scopo: Aprire la finestra a tutto schermo di un gruppo di MFD sul monitor hAMonitor.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento:
+//**  1. finestra FMX senza bordi, sfondo nero, creata senza il file .fmx;
+//**  2. per ogni MFD si memorizza il posto nel contenitore principale
+//**     (aRestore) e il rettangolo nel gruppo (aRects); un MFD doppio da
+//**     solo prende l'orientamento del monitor (verticale se il monitor e'
+//**     piu' alto che largo, come un telefono in piedi), con le dimensioni
+//**     automatiche del nuovo formato;
+//**     Se il layout ha lasciato una finestra vuota per quel monitor
+//**     (aFSpareViews) si riusa quella, senza crearla e mostrarla di nuovo;
+//**  3. gli MFD passano nella finestra (Parent), non modificabili anche con
+//**     il layout sbloccato ma, da sbloccato, sempre visibili come nella
+//**     finestra principale (bShowAll); una finestra nuova viene mostrata e
+//**     portata sul monitor (PlaceOnMonitor); la sottoclasse
+//**     MaxViewSubclassProc intercetta i tocchi come nella principale e si
+//**     toglie il tocco di Windows 7 (DisableLegacyTouch);
+//**  4. il fuoco torna alla finestra che lo aveva (il gioco).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.OpenMaxView(hAMonitor: HMONITOR; const aAFrames: TArray<TMfdFrame>);
+var
+    oView: TMaxView;
+    rInfo: TMonitorInfo;
+    oFrame: TMfdFrame;
+    rNatural: TSizeF;
+    hPrevious, hView: HWND;
+    iFrame, iEntry: Integer;
+    bPortrait, bNew: Boolean;
+begin
+    if Length(aAFrames) = 0 then
+        Exit;
+    FillChar(rInfo, SizeOf(rInfo), 0);
+    rInfo.cbSize := SizeOf(rInfo);
+    if not GetMonitorInfo(hAMonitor, @rInfo) then
+        Exit;
+    // finestra gia' aperta su questo monitor e svuotata dal layout: si riusa
+    oView := nil;
+    for iFrame := 0 to High(aFSpareViews) do
+        if aFSpareViews[iFrame].hScreen = hAMonitor then
+        begin
+            oView := aFSpareViews[iFrame];
+            Delete(aFSpareViews, iFrame, 1);
+            Break;
+        end;
+    bNew := oView = nil;
+    if bNew then
+    begin
+        oView := TMaxView.CreateNew(nil);
+        oView.hScreen := hAMonitor;
+        oView.Caption := 'HoloTelemetry';
+        oView.BorderStyle := TFmxFormBorderStyle.None;
+        oView.FormStyle := TFormStyle.StayOnTop;
+        oView.Fill.Kind := TBrushKind.Solid;
+        oView.Fill.Color := TAlphaColors.Black;
+    end;
+    oView.rScreen := rInfo.rcMonitor;
+    oView.bSwapped := False;
+    oView.aFrames := aAFrames;
+    SetLength(oView.aRects, Length(aAFrames));
+    SetLength(oView.aRestore, Length(aAFrames));
+    for iFrame := 0 to High(aAFrames) do
+    begin
+        oFrame := aAFrames[iFrame];
+        oView.aRestore[iFrame] := RectF(oFrame.Position.X, oFrame.Position.Y, oFrame.Position.X + oFrame.Width,
+            oFrame.Position.Y + oFrame.Height);
+        oView.aRects[iFrame] := oView.aRestore[iFrame];
+    end;
+    // MFD doppio da solo: orientamento del monitor
+    oFrame := aAFrames[0];
+    iEntry := oFrame.iIndex;
+    if (Length(aAFrames) = 1) and oFrame.bDouble and (iEntry >= 0) and (iEntry <= High(oFConfig.aMfds)) then
+    begin
+        bPortrait := rInfo.rcMonitor.Height > rInfo.rcMonitor.Width;
+        if bPortrait <> oFrame.bVertical then
+        begin
+            oFrame.bVertical := bPortrait;
+            oView.bSwapped := True;
+            rNatural := TMfdFrame.rNaturalSizeOf(oFConfig.aMfds[iEntry].aPages, oFConfig.eWidgetStyle, True,
+                bPortrait);
+            oView.aRects[0] := RectF(0, 0, rNatural.Width, rNatural.Height);
+        end;
+    end;
+    oView.rBox := oView.aRects[0];
+    for iFrame := 1 to High(oView.aRects) do
+        oView.rBox := TRectF.Union(oView.rBox, oView.aRects[iFrame]);
+    // nella finestra a tutto schermo gli MFD non si spostano ne' si ridimensionano, anche da sbloccato
+    // e restano visibili come nella finestra principale: da sbloccato anche quelli "visibili se ci sono
+    // dati" senza dati (bShowAll), altrimenti lascerebbero un buco nero nel gruppo
+    for oFrame in aAFrames do
+    begin
+        oFrame.Parent := oView;
+        oFrame.bEditMode := False;
+        oFrame.bShowAll := not bFLocked;
+    end;
+    oView.OnResize := oView.ViewResize;
+    aFMaxViews := aFMaxViews + [oView];
+    if not bNew then
+    begin
+        oView.PlaceOnMonitor;
+        Exit;
+    end;
+
+    hPrevious := GetForegroundWindow;
+    oView.Show;
+    hView := oView.hWindow;
+    if hView <> 0 then
+    begin
+        try
+            HoloSetWindowSubclass(hView, @MaxViewSubclassProc, MAX_SUBCLASS_ID, 0);
+        except
+            // senza comctl32 aggiornato i tocchi arrivano come mouse
+        end;
+        DisableLegacyTouch(hView);
+    end;
+    oView.PlaceOnMonitor;
+    if (hPrevious <> 0) and (hPrevious <> hView) then
+        SetForegroundWindow(hPrevious);
+    TouchLog(Format('tutto schermo: %d MFD sul monitor $%x (%d, %d, %d x %d)', [Length(aAFrames), hAMonitor,
+        oView.rScreen.Left, oView.rScreen.Top, oView.rScreen.Width, oView.rScreen.Height]));
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.CloseMaxViews
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Chiudere tutte le finestre a tutto schermo e rimettere i loro MFD nel contenitore principale.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: prima di liberare la finestra gli MFD tornano nel
+//** contenitore (FMX libera i figli insieme alla finestra) con il posto, le
+//** dimensioni, l'orientamento e la modalita' (modificabili da sbloccato)
+//** di prima; si toglie la sottoclasse e si dimentica il tocco o il clic in
+//** corso. Con bAKeepWindows (usato dal layout) le finestre restano aperte,
+//** vuote, in aFSpareViews: OpenMaxView le riusa per lo stesso monitor,
+//** cosi' a ogni layout (per esempio dopo uno spostamento da sbloccato) non
+//** si chiudono e riaprono; quelle non riusate le libera FreeSpareViews. I segni TuttoSchermo nella
+//** configurazione restano: il layout successivo riapre le finestre
+//** (ApplySavedMax).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.CloseMaxViews(bAKeepWindows: Boolean);
+var
+    oView: TMaxView;
+    oFrame: TMfdFrame;
+    hView: HWND;
+    iFrame: Integer;
+begin
+    if (Length(aFMaxViews) = 0) or bFMaxBusy then
+        Exit;
+    bFMaxBusy := True;
+    try
+        if (iFTouchFrame >= 0) and (oFHost <> nil) and (iFTouchFrame < oFHost.iCount) then
+            oFHost.oFrame(iFTouchFrame).TouchCancel;
+        iFTouchPointer := -1;
+        iFTouchFrame := -1;
+        iFClickFrame := -1;
+        bFHookTouch := False;
+        for oView in aFMaxViews do
+        begin
+            oView.OnResize := nil;
+            for iFrame := 0 to High(oView.aFrames) do
+            begin
+                oFrame := oView.aFrames[iFrame];
+                oFrame.Parent := oFContainer;
+                if oView.bSwapped then
+                    oFrame.bVertical := not oFrame.bVertical;
+                oFrame.bEditMode := not bFLocked;
+                oFrame.bShowAll := False;
+                oFrame.SetBounds(oView.aRestore[iFrame].Left, oView.aRestore[iFrame].Top,
+                    oView.aRestore[iFrame].Width, oView.aRestore[iFrame].Height);
+            end;
+            oView.aFrames := nil;
+            oView.aRects := nil;
+            oView.aRestore := nil;
+            oView.bSwapped := False;
+            if bAKeepWindows then
+                aFSpareViews := aFSpareViews + [oView]
+            else
+            begin
+                hView := oView.hWindow;
+                if hView <> 0 then
+                try
+                    HoloRemoveWindowSubclass(hView, @MaxViewSubclassProc, MAX_SUBCLASS_ID);
+                except
+                    // sottoclasse mai installata
+                end;
+                oView.Free;
+            end;
+        end;
+        aFMaxViews := nil;
+        if not bAKeepWindows then
+            FreeSpareViews;
+    finally
+        bFMaxBusy := False;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.FreeSpareViews
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Liberare le finestre a tutto schermo svuotate dal layout e non riusate.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: per ognuna toglie la sottoclasse dei tocchi e la libera
+//** (non contiene piu' MFD).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.FreeSpareViews;
+var
+    oView: TMaxView;
+    hView: HWND;
+begin
+    for oView in aFSpareViews do
+    begin
+        hView := oView.hWindow;
+        if hView <> 0 then
+        try
+            HoloRemoveWindowSubclass(hView, @MaxViewSubclassProc, MAX_SUBCLASS_ID);
+        except
+            // sottoclasse mai installata
+        end;
+        oView.Free;
+    end;
+    aFSpareViews := nil;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.ApplySavedMax
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Aprire le finestre a tutto schermo per gli MFD che nella configurazione hanno il segno TuttoSchermo.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: con il layout bloccato o sbloccato. Gli MFD con il segno
+//** (anche se in quel momento nascosti dalla loro opzione di visibilita')
+//** vengono raggruppati per monitor (quello del loro centro dopo il
+//** layout); quelli sul monitor principale o fuori da tutti i monitor
+//** vengono saltati (il segno resta, per esempio se il telefono non e'
+//** collegato: il gruppo torna a tutto schermo quando lo si ricollega). Una
+//** finestra per monitor (OpenMaxView).
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.ApplySavedMax;
+var
+    aMonitors: TArray<HMONITOR>;
+    aGroups: TArray<TArray<TMfdFrame>>;
+    oFrame: TMfdFrame;
+    hMon: HMONITOR;
+    rInfo: TMonitorInfo;
+    iFrame, iEntry, iGroup, iFound: Integer;
+begin
+    if bFMaxBusy or bGMainClosing or (oFHost = nil) or (Length(aFMaxViews) > 0) then
+        Exit;
+    for iFrame := 0 to oFHost.iCount - 1 do
+    begin
+        oFrame := oFHost.oFrame(iFrame);
+        iEntry := oFrame.iIndex;
+        if (iEntry < 0) or (iEntry > High(oFConfig.aMfds)) or not oFConfig.aMfds[iEntry].bMaximized then
+            Continue;
+        // solo se il centro dell'MFD e' davvero su un monitor (non quello piu' vicino a un monitor che non
+        // c'e' piu') e non e' il principale
+        hMon := MonitorFromPoint(rFrameScreenCenter(oFrame), MONITOR_DEFAULTTONULL);
+        if hMon = 0 then
+            Continue;
+        FillChar(rInfo, SizeOf(rInfo), 0);
+        rInfo.cbSize := SizeOf(rInfo);
+        if not GetMonitorInfo(hMon, @rInfo) or
+            ((rInfo.dwFlags and MONITORINFOF_PRIMARY) <> 0) then
+            Continue;
+        iFound := -1;
+        for iGroup := 0 to High(aMonitors) do
+            if aMonitors[iGroup] = hMon then
+                iFound := iGroup;
+        if iFound < 0 then
+        begin
+            aMonitors := aMonitors + [hMon];
+            SetLength(aGroups, Length(aMonitors));
+            iFound := High(aMonitors);
+        end;
+        aGroups[iFound] := aGroups[iFound] + [oFrame];
+    end;
+    if Length(aMonitors) = 0 then
+        Exit;
+    bFMaxBusy := True;
+    try
+        for iGroup := 0 to High(aMonitors) do
+            OpenMaxView(aMonitors[iGroup], aGroups[iGroup]);
+    finally
+        bFMaxBusy := False;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TfrmMain.UpdateMaxButtons
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: nessuno
+//** Scopo: Aggiornare lo stato del tasto "tutto schermo" di ogni MFD.
+//** Data Ultima Modifica: 31/12/2026
+//***********************************************************************************************************
+//** Funzionamento: vale con il layout bloccato e sbloccato. MFD in una
+//** finestra a tutto schermo = "riduci"; MFD sul monitor principale = spento (il
+//** tutto schermo e' per gli altri monitor, per esempio un telefono
+//** collegato come schermo); altrimenti attivo.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TfrmMain.UpdateMaxButtons;
+var
+    oFrame: TMfdFrame;
+    eState: TMaxButton;
+    bPrimary: Boolean;
+    iFrame: Integer;
+begin
+    if oFHost = nil then
+        Exit;
+    for iFrame := 0 to oFHost.iCount - 1 do
+    begin
+        oFrame := oFHost.oFrame(iFrame);
+        if oMaxViewOf(oFrame) <> nil then
+            eState := mxMaximized
+        else
+        begin
+            hFrameMonitor(oFrame, bPrimary);
+            if bPrimary then
+                eState := mxOff
+            else
+                eState := mxOn;
+        end;
+        oFrame.eMaxButton := eState;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
 //** Nome procedura: TfrmMain.HotkeyWndProc
 //** Parametri di ingresso: rAMsg: TMessage (var)
 //** Parametri di uscita: rAMsg: TMessage (var)
 //** Scopo: Ricevere il tasto rapido globale Ctrl+Alt+F8 (blocca / sblocca il layout) e i click
 //**        sull'icona della tray.
-//** Data Ultima Modifica: 18/12/2026
+//** Data Ultima Modifica: 31/12/2026
 //***********************************************************************************************************
 //** Funzionamento: finestra di servizio nascosta (AllocateHWnd) registrata
 //** con RegisterHotKey; il cambio di modalita' viene messo in coda e
 //** ignorato mentre e' aperta una finestra di dialogo. Il doppio click
 //** sull'icona della tray (WM_HOLO_TRAY) sblocca il layout, sempre in coda e
-//** non con una finestra di dialogo aperta; se Esplora risorse viene
-//** riavviato (messaggio TaskbarCreated) l'icona viene rimessa. Gli altri
-//** messaggi vanno a DefWindowProc.
+//** non con una finestra di dialogo aperta; i clic sopra gli MFD presi
+//** dall'hook (WM_HOLO_CLICK) vanno a HandleHookClick; se Esplora risorse viene
+//** riavviato (messaggio TaskbarCreated) l'icona viene rimessa; se cambiano
+//** i monitor (WM_DISPLAYCHANGE, per esempio un telefono collegato come
+//** schermo) il layout viene rifatto in coda. Gli altri messaggi vanno a
+//** DefWindowProc.
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TfrmMain.HotkeyWndProc(var rAMsg: TMessage);
@@ -2131,6 +4065,11 @@ begin
                 end);
         rAMsg.Result := 0;
     end
+    else if rAMsg.Msg = WM_HOLO_CLICK then
+    begin
+        HandleHookClick(rAMsg.WParam = 1, Point(SmallInt(rAMsg.LParamLo), SmallInt(rAMsg.LParamHi)));
+        rAMsg.Result := 0;
+    end
     else if rAMsg.Msg = WM_HOLO_TRAY then
     begin
         if UINT(rAMsg.LParam) = WM_LBUTTONDBLCLK then
@@ -2141,6 +4080,18 @@ begin
                         SetLocked(False);
                 end);
         rAMsg.Result := 0;
+    end
+    else if rAMsg.Msg = WM_DISPLAYCHANGE then
+    begin
+        // monitor aggiunto, tolto o cambiato (per esempio il telefono collegato o scollegato): nuovo layout,
+        // che riapre i gruppi a tutto schermo sui monitor presenti
+        TThread.ForceQueue(nil,
+            procedure
+            begin
+                if not bGMainClosing then
+                    LayoutWidgets;
+            end);
+        rAMsg.Result := DefWindowProc(hFHotkeyWnd, rAMsg.Msg, rAMsg.WParam, rAMsg.LParam);
     end
     else if (iFTaskbarCreatedMsg <> 0) and (UINT(rAMsg.Msg) = iFTaskbarCreatedMsg) then
     begin

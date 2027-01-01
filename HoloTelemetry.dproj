@@ -105,11 +105,11 @@
         <AppDPIAwarenessMode>PerMonitorV2</AppDPIAwarenessMode>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <VerInfo_MajorVer>0</VerInfo_MajorVer>
-        <VerInfo_MinorVer>2026</VerInfo_MinorVer>
-        <VerInfo_Release>12</VerInfo_Release>
-        <VerInfo_Build>18</VerInfo_Build>
+        <VerInfo_MinorVer>2027</VerInfo_MinorVer>
+        <VerInfo_Release>1</VerInfo_Release>
+        <VerInfo_Build>1</VerInfo_Build>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <VerInfo_Keys>CompanyName=;FileDescription=$(MSBuildProjectName);FileVersion=0.2026.12.18;InternalName=;LegalCopyright=Citizen GattoMatto;LegalTrademarks=Citizen GattoMatto;OriginalFilename=HoloTelemetry;ProgramID=com.embarcadero.$(MSBuildProjectName);ProductName=$(MSBuildProjectName);ProductVersion=0.2026.12.18;Comments=</VerInfo_Keys>
+        <VerInfo_Keys>CompanyName=;FileDescription=$(MSBuildProjectName);FileVersion=0.2027.01.01;InternalName=;LegalCopyright=Citizen GattoMatto;LegalTrademarks=Citizen GattoMatto;OriginalFilename=HoloTelemetry;ProgramID=com.embarcadero.$(MSBuildProjectName);ProductName=$(MSBuildProjectName);ProductVersion=0.2027.01.01;Comments=</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_2)'!=''">
         <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
@@ -125,11 +125,11 @@
         <AppDPIAwarenessMode>PerMonitorV2</AppDPIAwarenessMode>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <VerInfo_Keys>CompanyName=;FileDescription=$(MSBuildProjectName);FileVersion=0.2026.12.18;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProgramID=com.embarcadero.$(MSBuildProjectName);ProductName=$(MSBuildProjectName);ProductVersion=0.2026.12.18;Comments=</VerInfo_Keys>
+        <VerInfo_Keys>CompanyName=;FileDescription=$(MSBuildProjectName);FileVersion=0.2027.01.01;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProgramID=com.embarcadero.$(MSBuildProjectName);ProductName=$(MSBuildProjectName);ProductVersion=0.2027.01.01;Comments=</VerInfo_Keys>
         <VerInfo_MajorVer>0</VerInfo_MajorVer>
-        <VerInfo_MinorVer>2026</VerInfo_MinorVer>
-        <VerInfo_Release>12</VerInfo_Release>
-        <VerInfo_Build>18</VerInfo_Build>
+        <VerInfo_MinorVer>2027</VerInfo_MinorVer>
+        <VerInfo_Release>1</VerInfo_Release>
+        <VerInfo_Build>1</VerInfo_Build>
     </PropertyGroup>
     <ItemGroup>
         <DelphiCompile Include="$(MainSource)">
@@ -157,6 +157,7 @@
         <DCCReference Include="Holo.Updater.pas"/>
         <DCCReference Include="Holo.Widget.pas"/>
         <DCCReference Include="Holo.Ships.pas"/>
+        <DCCReference Include="Holo.Presets.pas"/>
         <DCCReference Include="SKINS\Skin.RSI.pas"/>
         <DCCReference Include="SKINS\Skin.Origin.pas"/>
         <DCCReference Include="SKINS\Skin.Drake.pas"/>
@@ -168,6 +169,7 @@
         <DCCReference Include="SKINS\Skin.CNOU.pas"/>
         <DCCReference Include="SKINS\Skin.Tumbril.pas"/>
         <DCCReference Include="PILOTA\Pil.Vitali.pas"/>
+        <DCCReference Include="PILOTA\Pil.Mascotte.pas"/>
         <DCCReference Include="VOLO\Volo.Strumenti.pas"/>
         <DCCReference Include="NAVE\Nave.Stato.pas"/>
         <DCCReference Include="NAVE\Nave.Energia.pas"/>

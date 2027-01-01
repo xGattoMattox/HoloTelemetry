@@ -4,22 +4,21 @@
 //** Nome unit: Pil.Prestazioni
 //** Scopo: Widget "Prestazioni": FPS e tempi del client, FPS del server, rete, memoria video,
 //**        pacchetti della telemetria persi e andamento degli FPS.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //** Funzionamento: legge le informazioni di debug della partita (dalla
-//** 5.0.204: GameFrame.debug, inviate dal gioco solo se attive). Disegno "2D
-//** futuristico" (anteprima approvata), nel riquadro di riferimento di
-//** Holo.Widget:
-//**   - in alto gli FPS del client e del server (con gli scatti del server);
-//**     in avviso sotto FPS_WARN, in rosso sotto FPS_BAD;
-//**   - a sinistra i tempi di frame, thread principale, thread di render e
-//**     GPU; a destra ping, pacchetti di rete persi, traffico in entrata e in
-//**     uscita e pacchetti della telemetria persi (contati da Holo.Telemetry
-//**     con il numero progressivo dei pacchetti);
-//**   - la memoria video usata sul totale, con la barra;
+//** 5.0.204: GameFrame.debug, inviate dal gioco solo se attive). Disegno con
+//** il kit comune degli MFD (Holo.Widget), nel riquadro di riferimento:
+//**   - in alto i riquadri FPS CLIENT e FPS SERVER (valori grandi, con gli
+//**     scatti del server); in avviso sotto FPS_WARN, in rosso sotto FPS_BAD;
+//**   - il riquadro CLIENT con i tempi di frame, thread principale, thread
+//**     di render e GPU; il riquadro RETE con ping, pacchetti di rete persi,
+//**     traffico in entrata e in uscita e pacchetti della telemetria persi
+//**     (contati da Holo.Telemetry con il numero progressivo dei pacchetti);
+//**   - la barra della memoria video usata sul totale;
 //**   - il grafico degli FPS del client negli ultimi HISTORY_LEN secondi (un
 //**     campione al secondo);
-//**   - in fondo lo shard e la data e l'ora dell'universo.
+//**   - nella riga in basso lo shard e la data e l'ora dell'universo.
 //***********************************************************************************************************
 //***********************************************************************************************************
 unit Pil.Prestazioni;
@@ -41,8 +40,17 @@ const
     HISTORY_LEN = 20;
     HISTORY_MIN_SCALE = 60;
     /// grafico: base e altezza
-    GRAPH_BOTTOM = 262;
-    GRAPH_H = 34;
+    GRAPH_BOTTOM = 266;
+    GRAPH_H = 48;
+    /// disposizione: riquadri degli FPS (alto, basso), riquadri dei tempi e della rete (alto, basso), barra
+    /// della memoria video (alto, basso), colonna destra (sinistra)
+    FPS_TOP = 6;
+    FPS_BOTTOM = 62;
+    INFO_TOP = 70;
+    INFO_BOTTOM = 156;
+    VRAM_TOP = 166;
+    VRAM_BOTTOM = 188;
+    RIGHT_LEFT = 180;
     /// oltre questa frazione della memoria video la barra e' in avviso
     VRAM_WARN = 0.9;
 
@@ -53,6 +61,8 @@ type
         dFSampleClock: Single;          // secondi dall'ultimo campione
         function iFpsColor(dAFps: Single; iANormal: TAlphaColor): TAlphaColor;
         procedure PaintRow(dAX, dARight, dAY: Single; const sALabel, sAValue: string; iAColor: TAlphaColor;
+            dAOpacity: Single);
+        procedure PaintFps(dALeft, dARight: Single; const sALabel: string; dAFps: Single; const sAExtra: string;
             dAOpacity: Single);
         procedure PaintHistory(dAOpacity: Single);
     protected
@@ -230,14 +240,49 @@ end;
 //**                         dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare una riga con il nome a sinistra (da dAX) e il valore a destra (fino a dARight).
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TGamePerformanceWidget.PaintRow(dAX, dARight, dAY: Single; const sALabel, sAValue: string;
     iAColor: TAlphaColor; dAOpacity: Single);
 begin
-    DrawTextAt(dAX, dAY, sALabel, 10, rColors.iText, TTextAlign.Leading, dAOpacity);
-    DrawTextAt(dARight, dAY, sAValue, 12, iAColor, TTextAlign.Trailing, dAOpacity, True);
+    DrawLabel(dAX, dAY, sALabel, TTextAlign.Leading, dAOpacity);
+    DrawValue(dARight, dAY, sAValue, iAColor, TTextAlign.Trailing, dAOpacity);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TGamePerformanceWidget.PaintFps
+//** Parametri di ingresso: dALeft, dARight: Single; sALabel: string; dAFps: Single; sAExtra: string;
+//**                        dAOpacity: Single
+//** Parametri di uscita: nessuno
+//** Scopo: Disegnare il riquadro di un valore di FPS: titolo, valore grande e unita' (con sAExtra).
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TGamePerformanceWidget.PaintFps(dALeft, dARight: Single; const sALabel: string; dAFps: Single;
+    const sAExtra: string; dAOpacity: Single);
+var
+    sValue, sUnit: string;
+    iColor: TAlphaColor;
+    dUnitX: Single;
+begin
+    DrawCard(RectF(dALeft, FPS_TOP, dARight, FPS_BOTTOM), sALabel, dAOpacity);
+    sValue := NO_VALUE;
+    iColor := COLOR_WHITE;
+    if bHasData then
+    begin
+        sValue := IntToStr(Round(dAFps));
+        iColor := iFpsColor(dAFps, COLOR_WHITE);
+    end;
+    DrawHero(dALeft + 8, FPS_BOTTOM - 9, sValue, iColor, TTextAlign.Leading, dAOpacity);
+    dUnitX := dALeft + 8 + Canvas.TextWidth(sValue) + 6;
+    sUnit := 'fps';
+    if bHasData and (sAExtra <> '') then
+        sUnit := sUnit + ' ' + #$00B7 + ' ' + sAExtra;
+    DrawNote(dUnitX, FPS_BOTTOM - 9, sFitText(sUnit, KIT_NOTE_SIZE, True, dARight - 6 - dUnitX),
+        TTextAlign.Leading, dAOpacity);
 end;
 
 //***********************************************************************************************************
@@ -247,7 +292,7 @@ end;
 //** Parametri di ingresso: dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare il grafico degli FPS del client (linea verde sopra la base).
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //** Funzionamento: i campioni sono distribuiti sull'intera larghezza (il
 //** piu' recente a destra); il fondo scala e' il massimo fra
@@ -260,20 +305,21 @@ var
     iSample: Integer;
     dScale, dStep, dPosX, dPosY: Single;
 begin
-    DrawTextAt(8, 222, sTrFmt('prestazioni.grafico', 'FPS ULTIMI %d s', [HISTORY_LEN]), 9, iMidColor,
-        TTextAlign.Leading, dAOpacity);
-    DrawSegment(8, GRAPH_BOTTOM, 344, GRAPH_BOTTOM, iWithAlpha(rColors.iPrimary, $40), 1, dAOpacity);
+    DrawLabel(KIT_MARGIN, GRAPH_BOTTOM - GRAPH_H - 6, sTrFmt('prestazioni.grafico', 'FPS ULTIMI %d s',
+        [HISTORY_LEN]), TTextAlign.Leading, dAOpacity);
+    DrawSegment(KIT_MARGIN, GRAPH_BOTTOM, DESIGN_W - KIT_MARGIN, GRAPH_BOTTOM,
+        iWithAlpha(rColors.iPrimary, $40), 1, dAOpacity);
     if Length(aFHistory) < 2 then
         Exit;
     dScale := HISTORY_MIN_SCALE;
     for iSample := 0 to High(aFHistory) do
         dScale := Max(dScale, aFHistory[iSample] * 1.1);
-    dStep := 336 / (HISTORY_LEN - 1);
+    dStep := (DESIGN_W - 2 * KIT_MARGIN) / (HISTORY_LEN - 1);
     oPath := TPathData.Create;
     try
         for iSample := 0 to High(aFHistory) do
         begin
-            dPosX := 344 - (High(aFHistory) - iSample) * dStep;
+            dPosX := DESIGN_W - KIT_MARGIN - (High(aFHistory) - iSample) * dStep;
             dPosY := GRAPH_BOTTOM - GRAPH_H * aFHistory[iSample] / dScale;
             if iSample = 0 then
                 oPath.MoveTo(PointF(dPosX, dPosY))
@@ -298,28 +344,19 @@ end;
 //** Parametri di ingresso: rARect: TRectF; dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare FPS, tempi, rete, telemetria persa, memoria video, grafico, shard e ora dell'universo.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TGamePerformanceWidget.PaintContent(const rARect: TRectF; dAOpacity: Single);
 var
     oState: TCanvasSaveState;
     rGame: TTlmGame;
-    dRatio, dUnitX: Single;
+    dRatio: Single;
     iColor: TAlphaColor;
-    sValue: string;
+    sValue, sLeft, sRight: string;
     bData: Boolean;
 
-    {S}
-    {S}
-    //** Autore: Citizen GattoMatto
-    //** Nome funzione: sOrNone
-    //** Parametri di ingresso: sAText: string
-    //** Parametri di uscita: Result: string
-    //** Scopo: Il testo se ci sono dati, altrimenti "--".
-    //** Data Ultima Modifica: 14/12/2026
-    {S}
-    {S}
+    //** Il testo se ci sono dati, altrimenti "--" **************************************************************
     function sOrNone(const sAText: string): string;
     begin
         if bData then
@@ -334,53 +371,37 @@ begin
     oState := oBeginDesign(rARect);
     try
         // FPS del client e del server
-        DrawTextAt(8, 24, sTr('prestazioni.fpsclient', 'FPS CLIENT'), 10, rColors.iText,
-            TTextAlign.Leading, dAOpacity);
-        sValue := sOrNone(IntToStr(Round(rGame.dFps)));
-        iColor := COLOR_WHITE;
-        if bData then
-            iColor := iFpsColor(rGame.dFps, COLOR_WHITE);
-        DrawTextAt(8, 58, sValue, 34, iColor, TTextAlign.Leading, dAOpacity, True);
-        dUnitX := 8 + Canvas.TextWidth(sValue) + 6;
-        DrawTextAt(dUnitX, 58, 'fps', 12, rColors.iText, TTextAlign.Leading, dAOpacity);
-        DrawTextAt(184, 24, sTr('prestazioni.fpsserver', 'FPS SERVER'), 10, rColors.iText,
-            TTextAlign.Leading, dAOpacity);
-        sValue := sOrNone(IntToStr(Round(rGame.dServerFps)));
-        iColor := COLOR_WHITE;
-        if bData then
-            iColor := iFpsColor(rGame.dServerFps, COLOR_WHITE);
-        DrawTextAt(184, 58, sValue, 34, iColor, TTextAlign.Leading, dAOpacity, True);
-        dUnitX := 184 + Canvas.TextWidth(sValue) + 6;
-        sValue := 'fps';
-        if bData then
-            sValue := sValue + ' ' + #$00B7 + ' ' +
-                sTrFmt('prestazioni.scatti', '%d scatti', [rGame.iServerHitches]);
-        DrawTextAt(dUnitX, 58, sFitText(sValue, 12, False, 344 - dUnitX), 12, rColors.iText,
-            TTextAlign.Leading, dAOpacity);
+        PaintFps(KIT_MARGIN, 172, sTr('prestazioni.fpsclient', 'FPS CLIENT'), rGame.dFps, '', dAOpacity);
+        PaintFps(RIGHT_LEFT, DESIGN_W - KIT_MARGIN, sTr('prestazioni.fpsserver', 'FPS SERVER'),
+            rGame.dServerFps, sTrFmt('prestazioni.scatti', '%d scatti', [rGame.iServerHitches]), dAOpacity);
 
         // tempi del client
-        PaintRow(8, 172, 86, sTr('prestazioni.frame', 'FRAME'), sOrNone(Format('%.1f ms', [rGame.dFrameMs])),
-            rColors.iPrimary, dAOpacity);
-        PaintRow(8, 172, 106, sTr('prestazioni.main', 'THREAD PRINCIPALE'),
-            sOrNone(Format('%.1f ms', [rGame.dMainThreadMs])), rColors.iPrimary, dAOpacity);
-        PaintRow(8, 172, 126, sTr('prestazioni.render', 'THREAD RENDER'),
-            sOrNone(Format('%.1f ms', [rGame.dRenderThreadMs])), rColors.iPrimary, dAOpacity);
-        PaintRow(8, 172, 146, 'GPU', sOrNone(Format('%.1f ms', [rGame.dGpuMs])), rColors.iPrimary, dAOpacity);
+        DrawCard(RectF(KIT_MARGIN, INFO_TOP, 172, INFO_BOTTOM), sTr('prestazioni.client', 'CLIENT'), dAOpacity);
+        PaintRow(KIT_MARGIN + 7, 165, INFO_TOP + 32, sTr('prestazioni.frame', 'FRAME'),
+            sOrNone(Format('%.1f ms', [rGame.dFrameMs])), COLOR_WHITE, dAOpacity);
+        PaintRow(KIT_MARGIN + 7, 165, INFO_TOP + 49, sTr('prestazioni.main', 'THREAD PRINCIPALE'),
+            sOrNone(Format('%.1f ms', [rGame.dMainThreadMs])), COLOR_WHITE, dAOpacity);
+        PaintRow(KIT_MARGIN + 7, 165, INFO_TOP + 66, sTr('prestazioni.render', 'THREAD RENDER'),
+            sOrNone(Format('%.1f ms', [rGame.dRenderThreadMs])), COLOR_WHITE, dAOpacity);
+        PaintRow(KIT_MARGIN + 7, 165, INFO_TOP + 83, 'GPU', sOrNone(Format('%.1f ms', [rGame.dGpuMs])),
+            COLOR_WHITE, dAOpacity);
 
         // rete e telemetria
-        PaintRow(184, 344, 86, 'PING', sOrNone(Format('%.0f ms', [rGame.dPingMs])), rColors.iPrimary,
+        DrawCard(RectF(RIGHT_LEFT, INFO_TOP, DESIGN_W - KIT_MARGIN, INFO_BOTTOM),
+            sTr('prestazioni.rete', 'RETE'), dAOpacity);
+        PaintRow(RIGHT_LEFT + 7, DESIGN_W - KIT_MARGIN - 7, INFO_TOP + 32, 'PING',
+            sOrNone(Format('%.0f ms', [rGame.dPingMs])), COLOR_WHITE, dAOpacity);
+        PaintRow(RIGHT_LEFT + 7, DESIGN_W - KIT_MARGIN - 7, INFO_TOP + 49, sTr('prestazioni.persi',
+            'PACCHETTI PERSI'), sOrNone(Format('%.1f%%', [rGame.dPacketLoss])), COLOR_WHITE, dAOpacity);
+        PaintRow(RIGHT_LEFT + 7, DESIGN_W - KIT_MARGIN - 7, INFO_TOP + 66, 'IN / OUT KBIT/S',
+            sOrNone(Format('%d / %d', [rGame.iBitsIn div 1000, rGame.iBitsOut div 1000])), COLOR_WHITE,
             dAOpacity);
-        PaintRow(184, 344, 106, sTr('prestazioni.persi', 'PACCHETTI PERSI'),
-            sOrNone(Format('%.1f%%', [rGame.dPacketLoss])), rColors.iPrimary, dAOpacity);
-        PaintRow(184, 344, 126, 'IN / OUT', sOrNone(Format('%d / %d kbit/s', [rGame.iBitsIn div 1000,
-            rGame.iBitsOut div 1000])), rColors.iPrimary, dAOpacity);
         if rFFrame.iLostFrames = 0 then
             iColor := COLOR_LED
         else
             iColor := rColors.iAccent;
-        PaintRow(184, 344, 146, sTr('prestazioni.telemetria', 'TELEMETRIA PERSA'),
-            sTrFmt('prestazioni.pacchetti', '%d pacchetti', [rFFrame.iLostFrames]), iColor, dAOpacity);
-        DrawSegment(8, 164, 344, 164, iWithAlpha(rColors.iPrimary, $4C), 1, dAOpacity);
+        PaintRow(RIGHT_LEFT + 7, DESIGN_W - KIT_MARGIN - 7, INFO_TOP + 83, sTr('prestazioni.telemetria',
+            'TELEMETRIA PERSA'), IntToStr(rFFrame.iLostFrames), iColor, dAOpacity);
 
         // memoria video
         dRatio := 0;
@@ -394,27 +415,28 @@ begin
             iColor := rColors.iAccent
         else
             iColor := rColors.iPrimary;
-        PaintRow(8, 344, 186, sTr('prestazioni.vram', 'MEMORIA VIDEO'), sValue, iColor, dAOpacity);
-        FillBox(RectF(8, 194, 344, 204), iWithAlpha(rColors.iPrimary, $24), 0, dAOpacity);
-        if dRatio > 0 then
-            FillBox(RectF(8, 194, 8 + 336 * dRatio, 204), iColor, 0, dAOpacity);
+        DrawTextBar(RectF(KIT_MARGIN, VRAM_TOP, DESIGN_W - KIT_MARGIN, VRAM_BOTTOM), sTr('prestazioni.vram',
+            'MEMORIA VIDEO'), sValue, dRatio, iColor, dAOpacity);
 
         // andamento degli FPS
         PaintHistory(dAOpacity);
 
-        // shard e ora dell'universo
+        // riga in basso: shard e ora dell'universo
+        sLeft := '';
         if bData and (rGame.sShardName + rGame.sShardId <> '') then
         begin
-            sValue := rGame.sShardName;
-            if sValue = '' then
-                sValue := rGame.sShardId;
-            DrawTextAt(8, 284, sFitText('SHARD ' + UpperCase(sValue), 10, False, 190), 10, rColors.iText,
-                TTextAlign.Leading, dAOpacity);
+            sLeft := rGame.sShardName;
+            if sLeft = '' then
+                sLeft := rGame.sShardId;
+            sLeft := 'SHARD ' + UpperCase(sLeft);
         end;
+        sRight := '';
         if bData and (rGame.iUniverseTimeMs > 0) then
-            DrawTextAt(344, 284, sTr('prestazioni.universo', 'UNIVERSO') + ' ' +
-                FormatDateTime('yyyy-mm-dd hh:nn', UnixToDateTime(rGame.iUniverseTimeMs div 1000, True)), 10,
-                iMidColor, TTextAlign.Trailing, dAOpacity);
+            sRight := sTr('prestazioni.universo', 'UNIVERSO') + ' ' +
+                FormatDateTime('yyyy-mm-dd hh:nn', UnixToDateTime(rGame.iUniverseTimeMs div 1000, True));
+        if not bData then
+            sLeft := NO_VALUE;
+        DrawFooter(sLeft, sRight, iMidColor, dAOpacity);
     finally
         EndDesign(oState);
     end;

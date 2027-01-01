@@ -8,7 +8,7 @@
 //** Funzionamento: ogni "canale" del gioco (LIVE, PTU, EPTU, TECH-PREVIEW,
 //** ...) e' una cartella con Bin64\StarCitizen.exe e, se l'utente l'ha
 //** creato, il file user.cfg con le variabili di configurazione (CVar).
-//** La telemetria si attiva con quattro righe in user.cfg:
+//** La telemetria si attiva con cinque righe in user.cfg:
 //**     grpc.client.server.enabled = 1       avvia il server gRPC locale
 //**     grpc.client.server.port = 2942       porta del server
 //**     server.game.telemetry.enabled = 1    pubblica la telemetria
@@ -17,6 +17,11 @@
 //**                                          prestazioni e di rete (aggiornate
 //**                                          una volta al secondo), mostrate
 //**                                          dall'MFD Prestazioni
+//**     server.game.telemetry.trigger.actions.enabled = 1
+//**                                          permette ai programmi collegati di
+//**                                          eseguire le azioni ammesse dal
+//**                                          gioco (comandi dagli MFD, dalla
+//**                                          PTU 5.0.205)
 //** HoloTelemetry e' pensato per la versione 5 del gioco e successive: il
 //** numero di versione si legge dalle informazioni di versione dell'exe
 //** (non e' quello mostrato dal launcher) e i canali precedenti vengono
@@ -55,8 +60,9 @@ const
     USER_CFG_BACKUP = 'user.cfg.holotelemetry.bak';
 
 type
-    /// Righe di user.cfg necessarie alla telemetria (ckTelemetryDebug: dati delle prestazioni).
-    TCfgKey = (ckServerEnabled, ckServerPort, ckTelemetryEnabled, ckTelemetryDebug);
+    /// Righe di user.cfg necessarie alla telemetria (ckTelemetryDebug: dati delle prestazioni;
+    /// ckTriggerActions: comandi dagli MFD).
+    TCfgKey = (ckServerEnabled, ckServerPort, ckTelemetryEnabled, ckTelemetryDebug, ckTriggerActions);
     /// Stato di una riga: assente, presente ma disattivata (0 o porta non valida), corretta.
     TCfgLineState = (clMissing, clDisabled, clOk);
     /// Esito della modifica di user.cfg.
@@ -83,10 +89,14 @@ type
 
 const
     CFG_KEYS: array[TCfgKey] of string = ('grpc.client.server.enabled', 'grpc.client.server.port',
-        'server.game.telemetry.enabled', 'server.game.telemetry.debug.displayinfo');
+        'server.game.telemetry.enabled', 'server.game.telemetry.debug.displayinfo',
+        'server.game.telemetry.trigger.actions.enabled');
 
 /// Canali del gioco trovati nei percorsi abituali e nella cartella sACustomFolder (se non vuota).
 function aFindGameChannels(const sACustomFolder: string): TArray<TGameChannel>;
+/// Canali della sola cartella sAFolder (la cartella stessa se contiene Bin64\StarCitizen.exe, altrimenti
+/// le sue sottocartelle e quelle di sAFolder\StarCitizen che lo contengono), senza cercare negli altri dischi.
+function aChannelsInFolder(const sAFolder: string): TArray<TGameChannel>;
 /// Versione e stato di user.cfg di un canale (cartella che contiene Bin64\StarCitizen.exe).
 function rInspectChannel(const sAFolder: string): TGameChannel;
 /// Aggiunge a user.cfg le righe mancanti (e rimette a 1 quelle disattivate se bAFixDisabled).
@@ -303,7 +313,7 @@ begin
                 end;
             end
             else
-                for eKey in [ckServerEnabled, ckTelemetryEnabled, ckTelemetryDebug] do
+                for eKey in [ckServerEnabled, ckTelemetryEnabled, ckTelemetryDebug, ckTriggerActions] do
                     if sKey = CFG_KEYS[eKey] then
                         if bIsTrueValue(sValue) then
                             Result.aLines[eKey] := clOk
@@ -329,6 +339,61 @@ end;
 //** la cartella Roberts Space Industries sopra di essa. Poi, per ogni disco
 //** fisso, prova i percorsi di SEARCH_FOLDERS. Ogni cartella compare una sola
 //** volta; i canali sono in ordine alfabetico.
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: aChannelsInFolder
+//** Parametri di ingresso: sAFolder: string
+//** Parametri di uscita: Result: TArray<TGameChannel>
+//** Scopo: Canali del gioco nella sola cartella sAFolder, con lo stato di user.cfg.
+//** Data Ultima Modifica: 19/12/2026
+//***********************************************************************************************************
+//** Funzionamento: se sAFolder contiene Bin64\StarCitizen.exe e' un canale;
+//** altrimenti si guardano le sue sottocartelle e quelle di
+//** sAFolder\StarCitizen (es. LIVE, PTU). Cartella assente o illeggibile =
+//** nessun canale.
+//***********************************************************************************************************
+//***********************************************************************************************************
+function aChannelsInFolder(const sAFolder: string): TArray<TGameChannel>;
+var
+    oFolders: TStringList;
+    aBases: TArray<string>;
+    sBase, sSubFolder: string;
+    iFolder: Integer;
+begin
+    Result := nil;
+    if (sAFolder = '') or not DirectoryExists(sAFolder) then
+        Exit;
+    aBases := [sAFolder, IncludeTrailingPathDelimiter(sAFolder) + 'StarCitizen'];
+    oFolders := TStringList.Create;
+    try
+        oFolders.Sorted := True;
+        oFolders.Duplicates := dupIgnore;
+        oFolders.CaseSensitive := False;
+        if FileExists(sExePath(sAFolder)) then
+            oFolders.Add(ExcludeTrailingPathDelimiter(sAFolder))
+        else
+            for sBase in aBases do
+            begin
+                if not DirectoryExists(sBase) then
+                    Continue;
+                try
+                    for sSubFolder in TDirectory.GetDirectories(sBase) do
+                        if FileExists(sExePath(sSubFolder)) then
+                            oFolders.Add(ExcludeTrailingPathDelimiter(sSubFolder));
+                except
+                    on Exception do
+                        ;   // cartella non leggibile: si ignora
+                end;
+            end;
+        SetLength(Result, oFolders.Count);
+        for iFolder := 0 to oFolders.Count - 1 do
+            Result[iFolder] := rInspectChannel(oFolders[iFolder]);
+    finally
+        oFolders.Free;
+    end;
+end;
+
 //***********************************************************************************************************
 //***********************************************************************************************************
 function aFindGameChannels(const sACustomFolder: string): TArray<TGameChannel>;

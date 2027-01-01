@@ -2,24 +2,36 @@
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
 //** Nome unit: Nave.Diagn
-//** Scopo: Widget "Diagnostica": nome e tipo del veicolo, scafo, porte, luci, modalita' e avvisi.
-//** Data Ultima Modifica: 14/12/2026
+//** Scopo: Widget "Diagnostica": nome e tipo del veicolo, scafo, porte, luci, modalita' e avvisi,
+//**        con i comandi per porte e luci.
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
-//** Funzionamento: legge il blocco vehicle della telemetria. Disegno "2D
-//** futuristico" (anteprima approvata), nel riquadro di riferimento di
-//** Holo.Widget:
-//**   - in alto nome, costruttore e classe del veicolo e, a destra, la
-//**     sagoma vista dall'alto se sagome.txt la contiene (Holo.Ships),
-//**     colorata secondo lo scafo; sotto il tipo (nave, veicolo di terra,
-//**     gravlev, barca) con acceso quello attuale;
-//**   - lo scafo in percentuale e a segmenti (accento sotto LOW_LEVEL);
-//**   - due riquadri: le porte (aperte o chiuse, con il lucchetto verde se
-//**     bloccate) e le luci (accese o spente, con la lampadina);
-//**   - la modalita' master (NAV / SCM / STEALTH);
-//**   - in fondo la modalita' operativa del personaggio (volo, combattimento,
-//**     estrazione, ... dalla 5.0.204, se il gioco la trasmette), la sua
-//**     posizione e il riepilogo delle spie del pannello: NESSUN GUASTO
-//**     oppure il numero di avvisi e allarmi.
+//** Funzionamento: legge il blocco vehicle della telemetria. Disegno con il
+//** kit comune degli MFD (Holo.Widget), nel riquadro di riferimento:
+//**   - in alto nome (valore grande), costruttore e classe del veicolo e, a
+//**     destra, la sagoma vista dall'alto se sagome.txt la contiene
+//**     (Holo.Ships), colorata secondo lo scafo;
+//**   - gli stati da leggere TIPO (nave, veicolo di terra, gravlev, barca) e
+//**     MODALITA' (NAV / SCM / STEALTH);
+//**   - la barra dello scafo (accento sotto LOW_LEVEL);
+//**   - quattro interruttori su due righe: porte (PORTE APERTE / PORTE
+//**     CHIUSE), blocco delle porte (PORTE BLOCCATE / PORTE SBLOCCATE),
+//**     attacchi dei componenti (COMPONENTI BLOCCATI / COMPONENTI
+//**     SBLOCCATI) e LUCI; nei primi tre il nome dice lo stato (senza la
+//**     scritta ON / OFF), LUCI ha ON / OFF;
+//**   - lo stato OPERATORE, la modalita' operativa del personaggio (volo,
+//**     combattimento, estrazione, ... dalla 5.0.204, se il gioco la
+//**     trasmette);
+//**   - nella riga in basso la posizione del personaggio e il riepilogo
+//**     delle spie del pannello: NESSUN GUASTO oppure avvisi e allarmi.
+//** Comandi (opzione "Comandi dagli MFD", vedi Holo.Widget): un clic su un
+//** interruttore invia l'azione "alterna" del gioco (v_toggle_all_doors,
+//** v_toggle_all_doorlocks, v_toggle_all_portlocks, v_lights); porte, blocco
+//** e luci seguono sempre il valore della telemetria e in attesa della
+//** risposta sono disabilitati. Porte e blocco sono NON DISPONIBILE (senza
+//** comando) se il gioco non li invia. Lo stato dei componenti la
+//** telemetria non lo manda: lo tiene il widget (CommandConfirmed), da
+//** bloccati a ogni cambio di nave.
 //***********************************************************************************************************
 //***********************************************************************************************************
 unit Nave.Diagn;
@@ -36,8 +48,26 @@ uses
 const
     /// sotto questa frazione lo scafo e' in avviso
     LOW_LEVEL = 0.35;
-    /// segmenti della barra dello scafo
-    HULL_CELLS = 20;
+    /// disposizione: riga degli stati (alto), barra dello scafo (alto, basso), interruttori di porte,
+    /// componenti e luci su due righe e due colonne (alto, larghezza, passo orizzontale e verticale), riga
+    /// dell'operatore (alto)
+    STATE_TOP = 58;
+    HULL_TOP = 88;
+    HULL_BOTTOM = 110;
+    SWITCH_TOP = 122;
+    SWITCH_W = 162;
+    SWITCH_STEP_X = 170;
+    SWITCH_STEP_Y = 48;
+    OPERATOR_TOP = 224;
+    /// comandi: gli interruttori di porte aperte, porte bloccate, componenti bloccati e luci
+    CMD_DOORS = 0;
+    CMD_LOCK = 1;
+    CMD_PORTS = 2;
+    CMD_LIGHTS = 3;
+    CMD_COUNT = 4;
+    /// azione "alterna" del gioco di ogni comando
+    CMD_ACTION: array[0..CMD_COUNT - 1] of string = ('v_toggle_all_doors', 'v_toggle_all_doorlocks',
+        'v_toggle_all_portlocks', 'v_lights');
     /// riquadro della sagoma, in alto a destra, e margine destro del testo accanto
     SHAPE_LEFT = 298;
     SHAPE_TOP = 4;
@@ -50,11 +80,22 @@ type
     private
         dFHull: Single;         // scafo mostrato (animato, 0..1)
         dFHullTarget: Single;
-        procedure PaintLock(dAX, dAY: Single; bALocked: Boolean; dAOpacity: Single);
+        bFPortsUnlocked: Boolean;   // componenti sbloccati (stato tenuto qui: la telemetria non lo manda)
+        sFPortsVehicle: string;     // nave a cui si riferisce bFPortsUnlocked
+        function rSwitchRect(iACommand: Integer): TRectF;
+        function sSwitchName(iACommand: Integer): string;
+        function bSwitchOn(iACommand: Integer): Boolean;
+        function bSwitchAvailable(iACommand: Integer): Boolean;
         function bPaintShape(dAOpacity: Single): Boolean;
     protected
         procedure Animate(dADeltaT: Single; bAAnimate: Boolean); override;
         procedure PaintContent(const rARect: TRectF; dAOpacity: Single); override;
+        function iCommandCount: Integer; override;
+        function rCommandRect(iACommand: Integer): TRectF; override;
+        function sCommandAction(iACommand: Integer): string; override;
+        function sCommandHint(iACommand: Integer): string; override;
+        function iCommandState(iACommand: Integer): Integer; override;
+        procedure CommandConfirmed(iACommand: Integer); override;
     public
         class function sId: string; override;
         class function sDisplayName: string; override;
@@ -162,8 +203,9 @@ end;
 //** Nome procedura: TShipDiagnosticsWidget.UpdateFromTelemetry
 //** Parametri di ingresso: rAFrame: TTelemetryFrame; bAConnected: Boolean
 //** Parametri di uscita: nessuno
-//** Scopo: Ricavare dal pacchetto lo scafo (frazione 0..1, dNormalizeRatio).
-//** Data Ultima Modifica: 29/11/2026
+//** Scopo: Ricavare dal pacchetto lo scafo (frazione 0..1, dNormalizeRatio); con un'altra nave rimettere
+//**        i componenti a bloccati.
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TShipDiagnosticsWidget.UpdateFromTelemetry(const rAFrame: TTelemetryFrame; bAConnected: Boolean);
@@ -173,6 +215,12 @@ begin
         dFHullTarget := dNormalizeRatio(rAFrame.rVehicle.dHealth)
     else
         dFHullTarget := 0;
+    // componenti: con un'altra nave si riparte da bloccati
+    if bHasData and (rAFrame.rVehicle.sName <> sFPortsVehicle) then
+    begin
+        sFPortsVehicle := rAFrame.rVehicle.sName;
+        bFPortsUnlocked := False;
+    end;
 end;
 
 //***********************************************************************************************************
@@ -196,37 +244,252 @@ end;
 //***********************************************************************************************************
 //***********************************************************************************************************
 //** Autore: Citizen GattoMatto
-//** Nome procedura: TShipDiagnosticsWidget.PaintLock
-//** Parametri di ingresso: dAX, dAY: Single; bALocked: Boolean; dAOpacity: Single
-//** Parametri di uscita: nessuno
-//** Scopo: Disegnare il lucchetto delle porte (corpo con l'angolo in alto a sinistra in dAX, dAY).
-//** Data Ultima Modifica: 29/11/2026
-//***********************************************************************************************************
-//** Funzionamento: bloccato = verde con l'arco chiuso e la scritta BLOCC.;
-//** sbloccato = attenuato con l'arco aperto e la scritta LIBERE.
+//** Nome funzione: TShipDiagnosticsWidget.rSwitchRect
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: TRectF
+//** Scopo: Riquadro dell'interruttore del comando (quattro interruttori, due righe e due colonne).
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //***********************************************************************************************************
-procedure TShipDiagnosticsWidget.PaintLock(dAX, dAY: Single; bALocked: Boolean; dAOpacity: Single);
-var
-    iColor: TAlphaColor;
+function TShipDiagnosticsWidget.rSwitchRect(iACommand: Integer): TRectF;
 begin
-    if bALocked then
-        iColor := COLOR_LED
+    Result.Left := KIT_MARGIN + (iACommand mod 2) * SWITCH_STEP_X;
+    Result.Top := SWITCH_TOP + (iACommand div 2) * SWITCH_STEP_Y;
+    Result.Right := Result.Left + SWITCH_W;
+    Result.Bottom := Result.Top + KIT_SWITCH_H;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.sSwitchName
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: string
+//** Scopo: Nome dell'interruttore del comando nella lingua corrente: dice lo stato attuale (senza dati o
+//**        senza quello stato, il nome generico).
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.sSwitchName(iACommand: Integer): string;
+begin
+    if not bHasData or not bSwitchAvailable(iACommand) then
+    begin
+        // senza dati, o se il gioco non manda quello stato: il nome generico, senza uno stato da dire
+        case iACommand of
+            CMD_DOORS:
+                Result := sTr('diagn.porte', 'PORTE');
+            CMD_LOCK:
+                Result := sTr('diagn.bloccoporte', 'BLOCCO PORTE');
+            CMD_PORTS:
+                Result := sTr('diagn.componenti', 'COMPONENTI');
+        else
+            Result := sTr('diagn.luci', 'LUCI');
+        end;
+        Exit;
+    end;
+    case iACommand of
+        CMD_DOORS:
+            if bSwitchOn(iACommand) then
+                Result := sTr('diagn.porteaperte', 'PORTE APERTE')
+            else
+                Result := sTr('diagn.portechiuse', 'PORTE CHIUSE');
+        CMD_LOCK:
+            if bSwitchOn(iACommand) then
+                Result := sTr('diagn.portebloccate', 'PORTE BLOCCATE')
+            else
+                Result := sTr('diagn.portesbloccate', 'PORTE SBLOCCATE');
+        CMD_PORTS:
+            if bSwitchOn(iACommand) then
+                Result := sTr('diagn.componentibloccati', 'COMPONENTI BLOCCATI')
+            else
+                Result := sTr('diagn.componentisbloccati', 'COMPONENTI SBLOCCATI');
     else
-        iColor := iMidColor;
-    FillBox(RectF(dAX, dAY, dAX + 22, dAY + 18), iWithAlpha(iColor, $4C), 3, dAOpacity);
-    StrokeBox(RectF(dAX, dAY, dAX + 22, dAY + 18), iColor, 1, 3, dAOpacity);
-    Canvas.Stroke.Thickness := 2;
-    if bALocked then
-        Canvas.DrawArc(PointF(dAX + 11, dAY), PointF(7, 7), 180, 180, dAOpacity)
+        Result := sTr('diagn.luci', 'LUCI');
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.bSwitchOn
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: Boolean
+//** Scopo: True se l'interruttore e' acceso: porte aperte o bloccate, componenti bloccati, luci accese.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.bSwitchOn(iACommand: Integer): Boolean;
+begin
+    case iACommand of
+        CMD_DOORS:
+            Result := rFFrame.rVehicle.eDoorOpen = doOpened;
+        CMD_LOCK:
+            Result := rFFrame.rVehicle.eDoorLock = dlLocked;
+        CMD_PORTS:
+            Result := not bFPortsUnlocked;
     else
-        Canvas.DrawArc(PointF(dAX + 11, dAY - 4), PointF(7, 7), 180, 140, dAOpacity);
-    if bALocked then
-        DrawTextAt(dAX + 11, dAY + 31, sTr('diagn.bloccate', 'BLOCC.'), 7, iColor, TTextAlign.Center, dAOpacity,
-            True)
+        Result := rFFrame.rVehicle.bLights;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.bSwitchAvailable
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: Boolean
+//** Scopo: True se la nave ha quello che l'interruttore comanda (porte e blocco: se il gioco li invia).
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.bSwitchAvailable(iACommand: Integer): Boolean;
+begin
+    case iACommand of
+        CMD_DOORS:
+            Result := rFFrame.rVehicle.bHasDoors and (rFFrame.rVehicle.eDoorOpen <> doUnknown);
+        CMD_LOCK:
+            Result := rFFrame.rVehicle.bHasDoors and (rFFrame.rVehicle.eDoorLock <> dlUnknown);
     else
-        DrawTextAt(dAX + 11, dAY + 31, sTr('diagn.libere', 'LIBERE'), 7, iColor, TTextAlign.Center, dAOpacity,
-            True);
+        Result := True;
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.iCommandCount
+//** Parametri di ingresso: nessuno
+//** Parametri di uscita: Result: Integer
+//** Scopo: Numero dei comandi: gli interruttori di porte, blocco delle porte, componenti e luci.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.iCommandCount: Integer;
+begin
+    Result := CMD_COUNT;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.rCommandRect
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: TRectF
+//** Scopo: Riquadro del comando; vuoto se la nave non ha quello che comanda.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.rCommandRect(iACommand: Integer): TRectF;
+begin
+    Result := TRectF.Empty;
+    if (iACommand >= 0) and (iACommand < CMD_COUNT) and bSwitchAvailable(iACommand) then
+        Result := rSwitchRect(iACommand);
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.sCommandAction
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: string
+//** Scopo: Azione "alterna" del gioco del comando ('' = nessuna).
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.sCommandAction(iACommand: Integer): string;
+begin
+    Result := '';
+    if (iACommand >= 0) and (iACommand < CMD_COUNT) and bSwitchAvailable(iACommand) then
+        Result := CMD_ACTION[iACommand];
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.sCommandHint
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: string
+//** Scopo: Testo della targhetta: cosa fa il clic.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.sCommandHint(iACommand: Integer): string;
+var
+    bOn: Boolean;
+begin
+    Result := '';
+    if (iACommand < 0) or (iACommand >= CMD_COUNT) then
+        Exit;
+    bOn := bSwitchOn(iACommand);
+    case iACommand of
+        CMD_DOORS:
+            if bOn then
+                Result := sTr('cmd.diagn.chiudiporte', 'CHIUDI LE PORTE')
+            else
+                Result := sTr('cmd.diagn.apriporte', 'APRI LE PORTE');
+        CMD_LOCK:
+            if bOn then
+                Result := sTr('cmd.diagn.sbloccaporte', 'SBLOCCA LE PORTE')
+            else
+                Result := sTr('cmd.diagn.bloccaporte', 'BLOCCA LE PORTE');
+        CMD_PORTS:
+            if bOn then
+                Result := sTr('cmd.diagn.sbloccacomponenti', 'SBLOCCA I COMPONENTI')
+            else
+                Result := sTr('cmd.diagn.bloccacomponenti', 'BLOCCA I COMPONENTI');
+    else
+        if bOn then
+            Result := sTr('cmd.diagn.spegniluci', 'SPEGNI LE LUCI')
+        else
+            Result := sTr('cmd.diagn.accendiluci', 'ACCENDI LE LUCI');
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome funzione: TShipDiagnosticsWidget.iCommandState
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: Result: Integer
+//** Scopo: Stato dei dati che il comando cambia: porte aperte, blocco delle porte, componenti, luci.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//***********************************************************************************************************
+function TShipDiagnosticsWidget.iCommandState(iACommand: Integer): Integer;
+begin
+    case iACommand of
+        CMD_DOORS:
+            Result := Ord(rFFrame.rVehicle.eDoorOpen);
+        CMD_LOCK:
+            Result := Ord(rFFrame.rVehicle.eDoorLock);
+        CMD_PORTS:
+            Result := Ord(bFPortsUnlocked);
+    else
+        Result := Ord(rFFrame.rVehicle.bLights);
+    end;
+end;
+
+//***********************************************************************************************************
+//***********************************************************************************************************
+//** Autore: Citizen GattoMatto
+//** Nome procedura: TShipDiagnosticsWidget.CommandConfirmed
+//** Parametri di ingresso: iACommand: Integer
+//** Parametri di uscita: nessuno
+//** Scopo: Il gioco ha eseguito il comando: per i componenti cambia lo stato tenuto dal widget.
+//** Data Ultima Modifica: 30/12/2026
+//***********************************************************************************************************
+//** Funzionamento: la telemetria non manda se gli attacchi dei componenti
+//** sono bloccati, quindi lo stato lo tiene il widget: parte da bloccati
+//** (come una nave appena presa) e si inverte a ogni comando eseguito dal
+//** gioco. Se i componenti vengono bloccati o sbloccati dal pannello della
+//** cabina, l'interruttore non lo sa.
+//***********************************************************************************************************
+//***********************************************************************************************************
+procedure TShipDiagnosticsWidget.CommandConfirmed(iACommand: Integer);
+begin
+    inherited;
+    if iACommand = CMD_PORTS then
+        bFPortsUnlocked := not bFPortsUnlocked;
 end;
 
 //***********************************************************************************************************
@@ -276,7 +539,7 @@ end;
 //** Parametri di ingresso: rARect: TRectF; dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare nome, sagoma, tipo, scafo, porte, luci, modalita' e riepilogo delle spie.
-//** Data Ultima Modifica: 14/12/2026
+//** Data Ultima Modifica: 30/12/2026
 //***********************************************************************************************************
 //***********************************************************************************************************
 procedure TShipDiagnosticsWidget.PaintContent(const rARect: TRectF; dAOpacity: Single);
@@ -286,18 +549,16 @@ const
     TYPE_TEXT: array[0..3] of string = ('NAVE', 'TERRA', 'GRAVLEV', 'BARCA');
     MODES: array[0..2] of TMasterMode = (mmNavigation, mmScm, mmStealth);
     MODE_TEXT: array[0..2] of string = ('NAV', 'SCM', 'STEALTH');
-    MODE_LEFT: array[0..2] of Single = (80, 166, 252);
-    MODE_RIGHT: array[0..2] of Single = (160, 246, 344);
 var
     oState, oClip: TCanvasSaveState;
     rVehicle: TTlmVehicle;
     eLamp: TAnnunciator;
     iType, iMode, iMinors, iMajors: Integer;
-    iColor: TAlphaColor;
-    sValue: string;
+    iColor, iRightColor: TAlphaColor;
+    sValue, sRight: string;
     bData: Boolean;
-    dBottomY, dBottomSize: Single;
-    dTextRight: Single;
+    dTextRight, dRatio: Single;
+    iCommand: Integer;
 begin
     bData := bHasData;
     rVehicle := rFFrame.rVehicle;
@@ -315,90 +576,59 @@ begin
             sValue := NO_VALUE;
             if bData then
                 sValue := UpperCase(rVehicle.sName);
-            DrawTextAt(8, 26, sValue, 18, COLOR_WHITE, TTextAlign.Leading, dAOpacity, True);
+            DrawHero(KIT_MARGIN, 28, sValue, COLOR_WHITE, TTextAlign.Leading, dAOpacity, 20);
             sValue := '';
             if bData then
             begin
                 sValue := UpperCase(rVehicle.sManufacturer);
                 if rVehicle.sClassName <> '' then
-                    sValue := sValue + '  ' + #$00B7 + '  ' + rVehicle.sClassName;
+                    sValue := sValue + '  ' + #$00B7 + '  ' + UpperCase(rVehicle.sClassName);
             end;
-            DrawText(RectF(8, 34, 344, 50), sValue, 10, rColors.iText, TTextAlign.Leading, dAOpacity);
+            DrawLabel(KIT_MARGIN, 45, sValue, TTextAlign.Leading, dAOpacity);
         finally
             Canvas.RestoreState(oClip);
         end;
 
-        // tipo di veicolo
-        for iType := 0 to High(VEHICLE_TYPES) do
-            DrawStateLamp(RectF(8 + iType * 85, 58, 88 + iType * 85, 82), sTr('diagn.' + TYPE_KEY[iType],
-                TYPE_TEXT[iType]), rColors.iPrimary, bData and (rVehicle.eType = VEHICLE_TYPES[iType]), 10,
-                dAOpacity);
+        // tipo di veicolo e modalita' master (stati da leggere)
+        DrawLabel(KIT_MARGIN, STATE_TOP + 12, sTr('diagn.tipo', 'TIPO'), TTextAlign.Leading, dAOpacity);
+        DrawLabel(180, STATE_TOP + 12, sTr('diagn.modalita', 'MODALITA'''), TTextAlign.Leading, dAOpacity);
+        if bData then
+        begin
+            for iType := 0 to High(VEHICLE_TYPES) do
+                if rVehicle.eType = VEHICLE_TYPES[iType] then
+                    dDrawStatus(54, STATE_TOP, sTr('diagn.' + TYPE_KEY[iType], TYPE_TEXT[iType]),
+                        rColors.iPrimary, dAOpacity);
+            if rVehicle.bHasMasterMode then
+                for iMode := 0 to High(MODES) do
+                    if rVehicle.eMasterMode = MODES[iMode] then
+                        dDrawStatus(248, STATE_TOP, MODE_TEXT[iMode], rColors.iPrimary, dAOpacity);
+        end;
 
         // scafo
-        DrawTextAt(8, 110, sTr('nave.scafo', 'SCAFO'), 11, rColors.iText, TTextAlign.Leading, dAOpacity);
         if bData and (dFHullTarget < LOW_LEVEL) then
             iColor := rColors.iAccent
         else
             iColor := rColors.iPrimary;
         sValue := NO_VALUE;
+        dRatio := 0;
         if bData then
-            sValue := Format('%.0f%%', [dFHull * 100]);
-        DrawTextAt(344, 110, sValue, 15, iColor, TTextAlign.Trailing, dAOpacity, True);
-        DrawCells(RectF(8, 118, 344, 132), HULL_CELLS, Round(HULL_CELLS * EnsureRange(dFHull, 0, 1)), iColor,
-            dAOpacity);
-
-        // porte
-        FillBox(RectF(8, 148, 172, 210), iWithAlpha(rColors.iPrimary, $0D), 4, dAOpacity);
-        StrokeBox(RectF(8, 148, 172, 210), iWithAlpha(rColors.iPrimary, $5A), 1, 4, dAOpacity);
-        DrawTextAt(18, 168, sTr('diagn.porte', 'PORTE'), 10, rColors.iText, TTextAlign.Leading, dAOpacity);
-        sValue := NO_VALUE;
-        if bData and rVehicle.bHasDoors then
-            case rVehicle.eDoorOpen of
-                doOpened:
-                    sValue := sTr('diagn.aperte', 'APERTE');
-                doClosed:
-                    sValue := sTr('diagn.chiuse', 'CHIUSE');
-            end;
-        DrawTextAt(18, 196, sValue, 16, COLOR_WHITE, TTextAlign.Leading, dAOpacity, True);
-        if bData and rVehicle.bHasDoors and (rVehicle.eDoorLock <> dlUnknown) then
-            PaintLock(136, 174, rVehicle.eDoorLock = dlLocked, dAOpacity);
-
-        // luci
-        FillBox(RectF(180, 148, 344, 210), iWithAlpha(rColors.iPrimary, $0D), 4, dAOpacity);
-        StrokeBox(RectF(180, 148, 344, 210), iWithAlpha(rColors.iPrimary, $5A), 1, 4, dAOpacity);
-        DrawTextAt(190, 168, sTr('diagn.luci', 'LUCI'), 10, rColors.iText, TTextAlign.Leading, dAOpacity);
-        sValue := NO_VALUE;
-        if bData then
-            if rVehicle.bLights then
-                sValue := sTr('diagn.accese', 'ACCESE')
-            else
-                sValue := sTr('diagn.spente', 'SPENTE');
-        DrawTextAt(190, 196, sValue, 16, COLOR_WHITE, TTextAlign.Leading, dAOpacity, True);
-        if bData and rVehicle.bLights then
         begin
-            FillBox(RectF(313, 173, 331, 191), iWithAlpha(COLOR_YELLOW, $D9), 9, dAOpacity);
-            StrokeBox(RectF(307, 167, 337, 197), iWithAlpha(COLOR_YELLOW, $66), 1, 15, dAOpacity);
-        end
-        else
-            StrokeBox(RectF(313, 173, 331, 191), rColors.iDim, 1.5, 9, dAOpacity);
+            sValue := Format('%.0f %%', [dFHull * 100]);
+            dRatio := EnsureRange(dFHull, 0, 1);
+        end;
+        DrawTextBar(RectF(KIT_MARGIN, HULL_TOP, DESIGN_W - KIT_MARGIN, HULL_BOTTOM), sTr('nave.scafo', 'SCAFO'),
+            sValue, dRatio, iColor, dAOpacity);
 
-        // modalita' master
-        DrawTextAt(8, 238, sTr('diagn.modalita', 'MODALITA'''), 10, rColors.iText, TTextAlign.Leading,
-            dAOpacity);
-        for iMode := 0 to High(MODES) do
-            DrawStateLamp(RectF(MODE_LEFT[iMode], 224, MODE_RIGHT[iMode], 246),
-                MODE_TEXT[iMode], rColors.iPrimary, bData and rVehicle.bHasMasterMode and
-                (rVehicle.eMasterMode = MODES[iMode]), 10, dAOpacity);
+        // porte e luci: interruttori (comandi)
+        for iCommand := 0 to CMD_COUNT - 1 do
+            DrawSwitch(rSwitchRect(iCommand), sSwitchName(iCommand), bSwitchOn(iCommand),
+                bSwitchAvailable(iCommand), bData, dAOpacity, iCommand = CMD_LIGHTS);
 
-        // modalita' operativa (5.0.204): se c'e' la riga sotto scende di 8 punti
-        dBottomY := 282;
-        dBottomSize := 11;
+        // modalita' operativa (5.0.204)
         if bData and rFFrame.bHasActor and rFFrame.rActor.bHasState and
             (rFFrame.rActor.eOperatorMode <> omUnknown) then
         begin
-            dBottomY := 290;
-            dBottomSize := 10;
-            DrawTextAt(8, 268, sTr('diagn.operatore', 'OPERATORE'), 10, rColors.iText, TTextAlign.Leading,
+            DrawLabel(KIT_MARGIN, OPERATOR_TOP + 12, sTr('diagn.operatore', 'OPERATORE'), TTextAlign.Leading,
                 dAOpacity);
             case rFFrame.rActor.eOperatorMode of
                 omCombat, omMissile, omTurret:
@@ -408,13 +638,10 @@ begin
             else
                 iColor := rColors.iPrimary;
             end;
-            FillBox(RectF(80, 254, 200, 276), iWithAlpha(iColor, $38), 3, dAOpacity);
-            StrokeBox(RectF(80, 254, 200, 276), iColor, 1, 3, dAOpacity);
-            DrawTextAt(140, 268.6, sOperatorModeText(rFFrame.rActor.eOperatorMode), 10, COLOR_WHITE,
-                TTextAlign.Center, dAOpacity, True);
+            dDrawStatus(84, OPERATOR_TOP, sOperatorModeText(rFFrame.rActor.eOperatorMode), iColor, dAOpacity);
         end;
 
-        // posizione del personaggio e riepilogo delle spie
+        // riga in basso: posizione del personaggio e riepilogo delle spie
         sValue := '';
         if bData and rFFrame.bHasActor and rFFrame.rActor.bHasState then
         begin
@@ -435,7 +662,10 @@ begin
                     sValue := sValue + '  ' + #$00B7 + '  ' + sTr('vitali.equipaggio', 'EQUIPAGGIO');
             end;
         end;
-        DrawTextAt(8, dBottomY, sValue, dBottomSize, rColors.iText, TTextAlign.Leading, dAOpacity, True);
+        if not bData then
+            sValue := NO_VALUE;
+        sRight := '';
+        iRightColor := COLOR_LED;
         if bData and rVehicle.bHasAnnunciators then
         begin
             iMinors := 0;
@@ -448,15 +678,19 @@ begin
                         Inc(iMajors);
                 end;
             if iMajors > 0 then
-                DrawTextAt(344, dBottomY, sTrFmt('diagn.allarmi', '%d ALLARMI  ' + #$00B7 + '  %d AVVISI',
-                    [iMajors, iMinors]), 11, COLOR_RED, TTextAlign.Trailing, dAOpacity, True)
+            begin
+                sRight := sTrFmt('diagn.allarmi', '%d ALLARMI  ' + #$00B7 + '  %d AVVISI', [iMajors, iMinors]);
+                iRightColor := COLOR_RED;
+            end
             else if iMinors > 0 then
-                DrawTextAt(344, dBottomY, sTrFmt('diagn.avvisi', '%d AVVISI', [iMinors]), 11, rColors.iAccent,
-                    TTextAlign.Trailing, dAOpacity, True)
+            begin
+                sRight := sTrFmt('diagn.avvisi', '%d AVVISI', [iMinors]);
+                iRightColor := rColors.iAccent;
+            end
             else
-                DrawTextAt(344, dBottomY, sTr('diagn.nessunguasto', 'NESSUN GUASTO'), 11, COLOR_LED,
-                    TTextAlign.Trailing, dAOpacity, True);
+                sRight := sTr('diagn.nessunguasto', 'NESSUN GUASTO');
         end;
+        DrawFooter(sValue, sRight, iRightColor, dAOpacity);
     finally
         EndDesign(oState);
     end;

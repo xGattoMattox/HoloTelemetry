@@ -429,7 +429,7 @@ end;
 //** Parametri di ingresso: dAOpacity: Single
 //** Parametri di uscita: nessuno
 //** Scopo: Disegnare il G-meter ad arco con l'ago, il valore e il massimo.
-//** Data Ultima Modifica: 29/11/2026
+//** Data Ultima Modifica: 19/12/2026
 //***********************************************************************************************************
 //** Funzionamento: l'arco va da GMETER_START per GMETER_SWEEP gradi; sotto,
 //** un arco attenuato; sopra, la zona normale (colore primario tenue) fino
@@ -455,12 +455,10 @@ begin
     Canvas.Stroke.Dash := TStrokeDash.Solid;
     Canvas.Stroke.Cap := TStrokeCap.Flat;
     Canvas.Stroke.Thickness := 10;
-    Canvas.Stroke.Color := rColors.iDim;
-    Canvas.DrawArc(rCenter, rRadius, GMETER_START, GMETER_SWEEP, dAOpacity);
-    Canvas.Stroke.Color := iWithAlpha(rColors.iPrimary, $5A);
-    Canvas.DrawArc(rCenter, rRadius, GMETER_START, dWarnSweep - 2, dAOpacity);
-    Canvas.Stroke.Color := rColors.iAccent;
-    Canvas.DrawArc(rCenter, rRadius, GMETER_START + dWarnSweep + 2, GMETER_SWEEP - dWarnSweep - 2, dAOpacity);
+    DrawArc3D(rCenter, rRadius, GMETER_START, GMETER_SWEEP, 10, rColors.iDim, dAOpacity);
+    DrawArc3D(rCenter, rRadius, GMETER_START, dWarnSweep - 2, 10, iWithAlpha(rColors.iPrimary, $5A), dAOpacity);
+    DrawArc3D(rCenter, rRadius, GMETER_START + dWarnSweep + 2, GMETER_SWEEP - dWarnSweep - 2, 10,
+        rColors.iAccent, dAOpacity);
 
     iMarks := Max(1, Round(dMax));
     for iMark := 0 to iMarks do
